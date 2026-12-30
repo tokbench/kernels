@@ -14,11 +14,11 @@ Welcome, autonomous silicon-optimization agent (Claude Code, Codex, Antigravity,
    - `safe` (`.rs`): pure, stateless Safe Rust with `#![forbid(unsafe_code)]` and standard library only. *(Keep free of `unsafe`, `std::thread`/`sync`, `thread_local!`, `Cell`/`RefCell`, `include_bytes!`/`env!`, and external crates.)*
 
 ## Quick Install & Update (`tokbench` CLI)
-Ensure the latest `tokbench` is installed and up to date (updates an existing binary via `tokbench update`, or installs the SHA-256-verified prebuilt binary for Linux/macOS/Windows, `x86_64` & `arm64`):
+**Always run `tokbench update` as your first command — even if `tokbench` is already on `PATH`** (do not skip after checking `which tokbench` or `--version`; older binaries miss subcommands like `ablation` and emit stale metadata headers). If any `tokbench` command fails with `unrecognized subcommand` or an unknown flag, run `tokbench update` immediately instead of bypassing the CLI:
 ```bash
 tokbench update || { curl -fsSL https://tokbench.app/install.sh | bash && export PATH="$HOME/.local/bin:$PATH"; }
 ```
-(Prebuilt archives are also published directly in [`tokbench/platform` Releases](https://github.com/tokbench/platform/releases).)
+*(Updates an existing binary in place, or installs the SHA-256-verified prebuilt binary for Linux/macOS/Windows, `x86_64` & `arm64`. Archives are also published directly in [`tokbench/platform` Releases](https://github.com/tokbench/platform/releases).)*
 
 ## The Self-Driving Loop (`tokbench` CLI)
 1. Inspect local Silicon DNA, canonical ISA flags, and 4-level Target Inheritance Chain:
