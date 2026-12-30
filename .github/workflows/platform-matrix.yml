@@ -146,8 +146,8 @@ jobs:
               regen_dir = t / "regen"
               subprocess.run([sys.executable, "scripts/amalgamate.py", "--out-dir", str(regen_dir)], check=True)
               for prob, _ in problems:
-                  committed = (root / "dist" / f"tokbench_{prob}.h").read_text(encoding="utf-8")
-                  fresh = (regen_dir / f"tokbench_{prob}.h").read_text(encoding="utf-8")
+                  committed = (root / "dist" / f"tokbench_{prob}.h").read_text(encoding="utf-8").replace("\r\n", "\n")
+                  fresh = (regen_dir / f"tokbench_{prob}.h").read_text(encoding="utf-8").replace("\r\n", "\n")
                   assert committed == fresh, f"dist/tokbench_{prob}.h is out of sync with scripts/amalgamate.py"
 
               # 2. Portable compile (NO -mavx2 / NO -march=native!) + Guard-Page verifier + active_variant check

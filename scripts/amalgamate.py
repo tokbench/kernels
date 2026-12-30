@@ -437,7 +437,7 @@ def amalgamate_problem(problem: str, out_dir: Path, board_champs: dict[str, set[
 
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"tokbench_{problem}.h"
-    out_path.write_text("\n".join(parts), encoding="utf-8")
+    out_path.write_text("\n".join(parts), encoding="utf-8", newline="\n")
     return out_path
 
 
@@ -454,7 +454,11 @@ def main() -> int:
         if p not in ABI_SIGNATURES:
             raise SystemExit(f"Unknown problem: {p}")
         out = amalgamate_problem(p, out_dir, champs)
-        print(f"[AMALGAMATED] {p:18s} -> {out.relative_to(ROOT)} ({out.stat().st_size} bytes)")
+        try:
+            disp = out.relative_to(ROOT)
+        except ValueError:
+            disp = out
+        print(f"[AMALGAMATED] {p:18s} -> {disp} ({out.stat().st_size} bytes)")
     return 0
 
 
