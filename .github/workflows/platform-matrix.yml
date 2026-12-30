@@ -11,6 +11,9 @@ on:
       - ".github/workflows/platform-matrix.yml"
   pull_request:
     branches: [main]
+  workflow_run:
+    workflows: ["Update Leaderboard & Dist Headers on Merge"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -21,11 +24,41 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TOKBENCH_CLI_TAG: cli-v0.1.8
+  TOKBENCH_CLI_TAG: cli-v0.1.10
 
 jobs:
+  gate:
+    name: Check Trigger
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+    steps:
+      - name: Decide whether matrix should run
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WF_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT_NAME" != "workflow_run" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          MAIN_SHA="$(gh api "repos/${REPO}/commits/main" --jq .sha)"
+          echo "workflow_run head_sha=${WF_HEAD_SHA}, current main=${MAIN_SHA}"
+          if [ -n "$MAIN_SHA" ] && [ "$MAIN_SHA" != "$WF_HEAD_SHA" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No new board/dist sync commit pushed; skipping duplicate matrix run."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
   verify-matrix:
     name: Verify (${{ matrix.label }})
+    needs: gate
+    if: needs.gate.outputs.should_run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -63,6 +96,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
 
       - name: Install Rust stable toolchain (Edition 2024)
         uses: dtolnay/rust-toolchain@stable
@@ -267,17 +302,82 @@ jobs:
         env:
           MATRIX_OS: ${{ matrix.expected_os }}
           MATRIX_ARCH: ${{ matrix.arch }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          import os, pathlib, secrets, shutil, subprocess, sys, tempfile
+          import json, os, pathlib, re, secrets, shutil, subprocess, sys, tempfile
 
           root = pathlib.Path.cwd()
           is_win = os.environ["MATRIX_OS"] == "windows"
           arch = os.environ["MATRIX_ARCH"]
+          event_name = os.environ.get("EVENT_NAME", "")
           exe_ext = ".exe" if is_win else ""
           cc = shutil.which("clang") or shutil.which("gcc")
           assert cc, "C compiler required"
           math_libs = [] if is_win else ["-lm"]
           extra_defs = ["-D_CRT_SECURE_NO_WARNINGS"] if is_win else []
+          tokbench = shutil.which("tokbench") or "tokbench"
+
+          hw = json.loads(subprocess.run([tokbench, "probe"], capture_output=True, text=True, check=True).stdout)
+          host_isa = set(hw.get("isa_features") or [])
+
+          # Inspect the portable compiler's default predefined feature macros once
+          macros_out = subprocess.run([cc, "-dM", "-E", "-x", "c", "-"], input="", capture_output=True, text=True, check=True).stdout
+          defined_macros = set()
+          for line in macros_out.splitlines():
+              parts = line.split()
+              if len(parts) >= 2 and parts[0] == "#define":
+                  defined_macros.add(parts[1].split("(")[0])
+
+          ARM64_FEATURE_MACROS = {
+              "neon": ("__ARM_NEON",),
+              "fp16": ("__ARM_FEATURE_FP16_VECTOR_ARITHMETIC",),
+              "dotprod": ("__ARM_FEATURE_DOTPROD",),
+              "i8mm": ("__ARM_FEATURE_MATMUL_INT8",),
+              "bf16": ("__ARM_FEATURE_BF16_VECTOR_ARITHMETIC",),
+              "sve": ("__ARM_FEATURE_SVE",),
+              "sve2": ("__ARM_FEATURE_SVE2",),
+              "sme": ("__ARM_FEATURE_SME",),
+              "sme2": ("__ARM_FEATURE_SME2",),
+              "crc32": ("__ARM_FEATURE_CRC32",),
+              "aes": ("__ARM_FEATURE_AES",),
+              "pmull": ("__ARM_FEATURE_CRYPTO", "__ARM_FEATURE_AES"),
+              "sha2": ("__ARM_FEATURE_SHA2", "__ARM_FEATURE_CRYPTO"),
+              "sha3": ("__ARM_FEATURE_SHA3",),
+              "sha512": ("__ARM_FEATURE_SHA512",),
+              "lse": ("__ARM_FEATURE_ATOMICS",),
+              "rcpc": ("__ARM_FEATURE_RCPC",),
+          }
+
+          def parse_meta(kp: pathlib.Path):
+              for ln in kp.read_text(encoding="utf-8").splitlines()[:5]:
+                  st = ln.strip()
+                  if st.startswith("// tokbench-meta:") or st.startswith("//tokbench-meta:"):
+                      kv = {}
+                      for tok in st.split(":", 1)[1].split():
+                          if "=" in tok:
+                              k, v = tok.split("=", 1)
+                              kv[k.strip().lower()] = v.strip()
+                      reqs = [r.strip().lower() for r in kv.get("requires", "").split(",") if r.strip() and r.strip().lower() != "none"]
+                      return kv.get("arch", "any").lower(), reqs
+              return "any", []
+
+          def arm64_reqs_enabled_in_portable(reqs):
+              for r in reqs:
+                  macros = ARM64_FEATURE_MACROS.get(r)
+                  if not macros or not any(m in defined_macros for m in macros):
+                      return False
+              return True
+
+          def is_unsynced_kernel_merge_push():
+              if event_name != "push":
+                  return False
+              diff = subprocess.run(["git", "diff", "--name-only", "HEAD^1", "HEAD"], capture_output=True, text=True)
+              if diff.returncode != 0:
+                  return False
+              files = [f.strip() for f in diff.stdout.splitlines() if f.strip()]
+              touched_systems = any(re.match(r"^problems/[^/]+/kernels/systems/.+\.c$", f) for f in files)
+              touched_dist = any(f.startswith("dist/") for f in files)
+              return touched_systems and not touched_dist
 
           problems = [
               ("utf8_validate", "pb_utf8_validate"),
@@ -289,16 +389,29 @@ jobs:
 
           with tempfile.TemporaryDirectory(prefix="tb_dist_") as tmp:
               t = pathlib.Path(tmp)
-              # 1. Drift check: committed dist/ headers must match `tokbench amalgamate` byte-for-byte
-              tokbench = shutil.which("tokbench") or "tokbench"
-              chk = subprocess.run([tokbench, "amalgamate", "--check"], capture_output=True, text=True)
-              if chk.stderr:
-                  print(chk.stderr, end="", flush=True)
-              if chk.returncode != 0:
-                  print(chk.stdout, file=sys.stderr)
-                  sys.exit(chk.returncode)
+              # 1. On PRs (where path-guard forbids editing dist/) or on a kernel merge commit awaiting
+              #    update-board.yml's dist sync, generate fresh amalgamated headers into a temp dir so
+              #    the PR's new kernels are actually compiled & verified portably across all 6 targets.
+              #    On synced main (workflow_run / workflow_dispatch / direct pushes), enforce strict drift check.
+              if event_name == "pull_request" or is_unsynced_kernel_merge_push():
+                  dist_dir = t / "dist"
+                  gen = subprocess.run([tokbench, "amalgamate", "--out-dir", str(dist_dir)], capture_output=True, text=True)
+                  if gen.stderr:
+                      print(gen.stderr, end="", flush=True)
+                  if gen.returncode != 0:
+                      print(gen.stdout, file=sys.stderr)
+                      sys.exit(gen.returncode)
+                  print(f"[AMALGAMATE] Generated fresh headers into temp dir for {event_name} verification", flush=True)
+              else:
+                  dist_dir = root / "dist"
+                  chk = subprocess.run([tokbench, "amalgamate", "--check"], capture_output=True, text=True)
+                  if chk.stderr:
+                      print(chk.stderr, end="", flush=True)
+                  if chk.returncode != 0:
+                      print(chk.stdout, file=sys.stderr)
+                      sys.exit(chk.returncode)
 
-              # 2. Portable compile (NO -mavx2 / NO -march=native!) + Guard-Page verifier + active_variant check
+              # 2. Portable compile (NO -mavx2 / NO -march=native / NO -mcpu=native!) + Guard-Page verifier + active_variant check
               for prob, fn in problems:
                   shim = t / f"impl_{prob}.c"
                   shim.write_text(f'#define TOKBENCH_IMPLEMENTATION\n#include "tokbench_{prob}.h"\n', encoding="utf-8")
@@ -306,7 +419,7 @@ jobs:
                   vbin = t / f"verify_{prob}{exe_ext}"
                   subprocess.run([
                       cc, "-std=c11", "-O3", *extra_defs,
-                      f"-I{root / 'dist'}", f"-I{root / 'core'}", f"-I{root / 'problems' / prob}",
+                      f"-I{dist_dir}", f"-I{root / 'core'}", f"-I{root / 'problems' / prob}",
                       str(root / "problems" / prob / "verifier.c"), str(shim), *math_libs, "-o", str(vbin),
                   ], check=True)
                   seed = f"{secrets.randbits(64):016x}"
@@ -321,19 +434,50 @@ jobs:
                   pbin = t / f"probe_{prob}{exe_ext}"
                   subprocess.run([
                       cc, "-std=c11", "-O3", *extra_defs,
-                      f"-I{root / 'dist'}", str(probe_c), *math_libs, "-o", str(pbin),
+                      f"-I{dist_dir}", str(probe_c), *math_libs, "-o", str(pbin),
                   ], check=True)
                   variant = subprocess.run([str(pbin)], capture_output=True, text=True, check=True).stdout.strip()
                   print(f"[DIST PASS] {prob:18s} | arch={arch:6s} | active_variant={variant}", flush=True)
+
                   sys_kernels = sorted((root / "problems" / prob / "kernels" / "systems").glob("*.c"))
-                  has_x86_avx2 = any("arch=x86_64" in k.read_text(encoding="utf-8")[:512] and "avx2" in k.read_text(encoding="utf-8")[:512] for k in sys_kernels)
-                  has_arm64 = any("arch=arm64" in k.read_text(encoding="utf-8")[:512] for k in sys_kernels)
-                  if arch == "x86_64" and has_x86_avx2:
-                      assert variant.startswith("x86_64_avx2"), f"Expected x86_64_avx2 dispatch for {prob} on {arch}, got {variant}"
-                  elif arch == "arm64" and has_arm64:
+                  parsed = [parse_meta(k) for k in sys_kernels]
+                  has_x86_rt = any(ka == "x86_64" and set(reqs).issubset(host_isa) for ka, reqs in parsed)
+                  has_arm64_portable = any(ka == "arm64" and arm64_reqs_enabled_in_portable(reqs) for ka, reqs in parsed)
+                  if arch == "x86_64" and has_x86_rt:
+                      assert variant.startswith("x86_64_"), f"Expected x86_64 dispatch for {prob} on {arch}, got {variant}"
+                  elif arch == "arm64" and has_arm64_portable:
                       assert variant.startswith("arm64_"), f"Expected arm64 dispatch for {prob} on {arch}, got {variant}"
                   else:
                       assert variant.startswith("generic"), f"Expected generic dispatch for {prob} on {arch}, got {variant}"
+
+                  # On ARM64, if a host-supported optional-ISA kernel exists that was compiled out by
+                  # portable armv8-a defaults, also verify explicit optional-ISA compile activates arm64_* and passes Guard-Page.
+                  host_arm64_reqs = [reqs for ka, reqs in parsed if ka == "arm64" and set(reqs).issubset(host_isa)]
+                  if arch == "arm64" and host_arm64_reqs and not has_arm64_portable:
+                      ext_map = {
+                          "fp16": "fp16", "dotprod": "dotprod", "i8mm": "i8mm", "bf16": "bf16",
+                          "sve": "sve", "sve2": "sve2", "sme": "sme", "sme2": "sme2",
+                          "crc32": "crc", "aes": "crypto", "pmull": "crypto",
+                          "sha2": "sha2", "sha3": "sha3", "sha512": "sha3",
+                          "lse": "lse", "rcpc": "rcpc",
+                      }
+                      exts = sorted({ext_map[r] for reqs in host_arm64_reqs for r in reqs if r in ext_map})
+                      isa_flags = [f"-mcpu=native+{'+'.join(exts)}"] if (os.environ["MATRIX_OS"] == "macos" and exts) else ([f"-march=armv8.2-a+{'+'.join(exts)}"] if exts else ["-mcpu=native"])
+                      nvbin = t / f"verify_native_{prob}{exe_ext}"
+                      subprocess.run([
+                          cc, "-std=c11", "-O3", *isa_flags, *extra_defs,
+                          f"-I{dist_dir}", f"-I{root / 'core'}", f"-I{root / 'problems' / prob}",
+                          str(root / "problems" / prob / "verifier.c"), str(shim), *math_libs, "-o", str(nvbin),
+                      ], check=True)
+                      subprocess.run([str(nvbin), f"{secrets.randbits(64):016x}"], check=True)
+                      npbin = t / f"probe_native_{prob}{exe_ext}"
+                      subprocess.run([
+                          cc, "-std=c11", "-O3", *isa_flags, *extra_defs,
+                          f"-I{dist_dir}", str(probe_c), *math_libs, "-o", str(npbin),
+                      ], check=True)
+                      nvariant = subprocess.run([str(npbin)], capture_output=True, text=True, check=True).stdout.strip()
+                      print(f"[DIST NATIVE PASS] {prob:11s} | arch={arch:6s} | active_variant={nvariant}", flush=True)
+                      assert nvariant.startswith("arm64_"), f"Expected native arm64 dispatch for {prob}, got {nvariant}"
 
       - name: Build & smoke-test ABABAB race_runner (baseline + any Safe Rust / Native SIMD)
         shell: python
@@ -406,17 +550,38 @@ jobs:
                   ], check=True)
                   run_race(runner, "utf8_validate", lib_a, lib_b, f"baseline vs {safe_utf8[0].stem}")
 
-              # 3. Native SIMD races for any host-compatible submitted systems kernels
+              # 3. Native SIMD races for any host-compatible submitted systems kernels via tokbench CLI
+              tokbench = shutil.which("tokbench") or "tokbench"
+              hw = json.loads(subprocess.run([tokbench, "probe"], capture_output=True, text=True, check=True).stdout)
+              host_isa = set(hw.get("isa_features") or [])
+
+              def parse_kernel_meta(kp):
+                  for ln in kp.read_text(encoding="utf-8").splitlines()[:5]:
+                      st = ln.strip()
+                      if st.startswith("// tokbench-meta:") or st.startswith("//tokbench-meta:"):
+                          kv = {}
+                          for tok in st.split(":", 1)[1].split():
+                              if "=" in tok:
+                                  k, v = tok.split("=", 1)
+                                  kv[k.strip().lower()] = v.strip()
+                          reqs = [r.strip().lower() for r in kv.get("requires", "").split(",") if r.strip() and r.strip().lower() != "none"]
+                          return kv.get("arch", "any").lower(), reqs
+                  return "any", []
+
               for prob in ["utf8_validate", "u32_intersect", "varint_decode", "q4_gemv", "lz4_block_decode"]:
-                  lb = t / f"{prob}_base{lib_ext}"
                   for kp in sorted((root / "problems" / prob / "kernels" / "systems").glob("*.c")):
-                      head = kp.read_text(encoding="utf-8")[:512]
-                      if arch == "x86_64" and "arch=x86_64" in head:
-                          extra = ("-mavx2",) if "avx2" in head else ()
-                          lx = t / f"{prob}_{kp.stem}{lib_ext}"
-                          build_c_lib(kp, lx, extra)
-                          run_race(runner, prob, lb, lx, f"baseline vs {kp.stem}")
-                      elif arch == "arm64" and "arch=arm64" in head and "dotprod" not in head:
-                          lx = t / f"{prob}_{kp.stem}{lib_ext}"
-                          build_c_lib(kp, lx)
-                          run_race(runner, prob, lb, lx, f"baseline vs {kp.stem}")
+                      ka, reqs = parse_kernel_meta(kp)
+                      if ka not in ("any", arch) or not set(reqs).issubset(host_isa):
+                          print(f"[RACE SKIP] {prob}/{kp.name} (requires arch={ka}, isa={reqs}; host={arch})", flush=True)
+                          continue
+                      rel_kp = kp.relative_to(root).as_posix()
+                      rproc = subprocess.run([tokbench, "race", rel_kp], capture_output=True, text=True)
+                      if rproc.stderr:
+                          print(rproc.stderr, end="", flush=True)
+                      if rproc.returncode != 0:
+                          print(rproc.stdout, file=sys.stderr)
+                          sys.exit(rproc.returncode)
+                      rdata = json.loads(rproc.stdout)
+                      print(f"\n=== RACE [baseline vs {kp.stem}] ({prob}) ===", flush=True)
+                      print(json.dumps(rdata, indent=2), flush=True)
+                      assert rdata["pairs"] == 24 and rdata["champion_p50_ms"] > 0 and rdata["challenger_p50_ms"] > 0
