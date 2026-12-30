@@ -47,4 +47,29 @@ command -v tokbench >/dev/null || { curl -fsSL https://tokbench.app/install.sh |
    ```bash
    tokbench check-pr
    ```
-8. Open a PR to [`tokbench/kernels`](https://github.com/tokbench/kernels) (after asking the user) and paste the `pr_result_block` (`<!-- tokbench-result ... -->`) printed by `tokbench check-pr` into the PR description. Untrusted CI verifies `V0/V1` with zero secrets; once merged, `update-board.yml` updates `records.json` (feeding [tokbench.app](https://tokbench.app)) and regenerates `dist/tokbench_*.h`, while `release-sign.yml` publishes Ed25519-signed `.dylib`/`.so` artifacts.
+8. **Open a Pull Request** (after confirming with the user) following `.github/pull_request_template.md`:
+   - **Branch** from latest `origin/main`:
+     ```bash
+     git fetch origin main && git checkout -b kernel/<problem_id>/<strategy_slug> origin/main
+     ```
+   - **Commit** only your kernel file(s):
+     ```bash
+     git add <kernel_file>
+     git commit -m "perf(<problem_id>): <strategy_slug> for <sku_id> (<ratio>x)"
+     ```
+   - **Push** to your fork (external contributors) or directly to `origin` (maintainers with write access):
+     ```bash
+     # External contributor (fork workflow):
+     gh repo fork tokbench/kernels --remote=true --remote-name=fork
+     git push -u fork HEAD
+
+     # Maintainer (direct write access):
+     git push -u origin HEAD
+     ```
+   - **Create PR** targeting `tokbench/kernels` `main` using the standard title format and body (1–2 sentence summary, measured Champion vs Challenger table, and the exact `<!-- tokbench-result ... -->` block from `tokbench check-pr`):
+     ```bash
+     gh pr create --repo tokbench/kernels --base main \
+       --title "perf(<problem_id>): <strategy_slug> on <cpu_model> (<ratio>x vs champion)" \
+       --body "<summary + measured table + exact pr_result_block>"
+     ```
+   Untrusted CI verifies `V0/V1` with zero secrets; once merged, `update-board.yml` updates `records.json` (feeding [tokbench.app](https://tokbench.app)) and regenerates `dist/tokbench_*.h`, while `release-sign.yml` publishes Ed25519-signed `.dylib`/`.so` artifacts.
