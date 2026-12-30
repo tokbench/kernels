@@ -49,18 +49,23 @@ static size_t gen_valid_utf8(pb_rng_t *rng, uint8_t *buf, size_t max_len, int as
     return pos;
 }
 
-static int check_case(const char *label, const uint8_t *data, size_t len) {
-    pb_guarded_buf_t g = pb_alloc_guarded(len > 0 ? len : 1, 1);
+static int check_case_mode(const char *label, const uint8_t *data, size_t len, int guard_front) {
+    pb_guarded_buf_t g = pb_alloc_guarded_ex(len > 0 ? len : 1, 1, guard_front);
     if (len > 0) memcpy(g.ptr, data, len);
 
     int ref = pb_utf8_validate_ref(data, len);
     int got = pb_utf8_validate((const uint8_t *)g.ptr, len) ? 1 : 0;
     int ok = (ref == got);
     if (!ok) {
-        fprintf(stderr, "FAIL [%s]: len=%zu got=%d ref=%d\n", label, len, got, ref);
+        fprintf(stderr, "FAIL [%s/%s]: len=%zu got=%d ref=%d\n",
+                label, guard_front ? "front" : "back", len, got, ref);
     }
     pb_free_guarded(&g);
     return ok;
+}
+
+static int check_case(const char *label, const uint8_t *data, size_t len) {
+    return check_case_mode(label, data, len, 0);
 }
 
 int main(int argc, char **argv) {
@@ -71,37 +76,68 @@ int main(int argc, char **argv) {
     uint8_t empty[1] = {0};
     if (!check_case("empty", empty, 0)) return 1;
 
-    /* Corner invalid sequences per RFC 3629 */
+    /* Corner invalid sequences per RFC 3629 (including 3rd/4th byte corruptions) */
     const struct { const char *name; uint8_t bytes[8]; size_t len; } bads[] = {
-        {"overlong_2b_c0",  {0xC0, 0xAF}, 2},
-        {"overlong_2b_c1",  {0xC1, 0xBF}, 2},
-        {"overlong_3b_e0",  {0xE0, 0x9F, 0xBF}, 3},
-        {"overlong_4b_f0",  {0xF0, 0x8F, 0xBF, 0xBF}, 4},
-        {"surrogate_start", {0xED, 0xA0, 0x80}, 3},
-        {"surrogate_end",   {0xED, 0xBF, 0xBF}, 3},
-        {"above_10ffff",    {0xF4, 0x90, 0x80, 0x80}, 4},
-        {"bad_lead_f5",     {0xF5, 0x80, 0x80, 0x80}, 4},
-        {"bad_lead_ff",     {0xFF}, 1},
-        {"stray_cont",      {0x80}, 1},
-        {"trunc_2b",        {0xC2}, 1},
-        {"trunc_3b_1",      {0xE2, 0x82}, 2},
-        {"trunc_4b_2",      {0xF0, 0x9F, 0x98}, 3},
-        {"bad_cont_2",      {0xE2, 0x82, 0x20}, 3},
+        {"overlong_2b_c0",   {0xC0, 0xAF}, 2},
+        {"overlong_2b_c1",   {0xC1, 0xBF}, 2},
+        {"overlong_3b_e0_80",{0xE0, 0x80, 0x80}, 3},
+        {"overlong_3b_e0",   {0xE0, 0x9F, 0xBF}, 3},
+        {"overlong_4b_f0_80",{0xF0, 0x80, 0x80, 0x80}, 4},
+        {"overlong_4b_f0",   {0xF0, 0x8F, 0xBF, 0xBF}, 4},
+        {"surrogate_start",  {0xED, 0xA0, 0x80}, 3},
+        {"surrogate_end",    {0xED, 0xBF, 0xBF}, 3},
+        {"above_10ffff",     {0xF4, 0x90, 0x80, 0x80}, 4},
+        {"bad_lead_f5",      {0xF5, 0x80, 0x80, 0x80}, 4},
+        {"bad_lead_ff",      {0xFF}, 1},
+        {"stray_cont_80",    {0x80}, 1},
+        {"stray_cont_bf",    {0xBF}, 1},
+        {"trunc_2b",         {0xC2}, 1},
+        {"trunc_3b_1",       {0xE2, 0x82}, 2},
+        {"trunc_4b_1",       {0xF1, 0x80}, 2},
+        {"trunc_4b_2",       {0xF0, 0x9F, 0x98}, 3},
+        {"bad_cont_2b_lead", {0xC2, 0xC2}, 2},
+        {"bad_cont_3b_1st",  {0xE2, 0x20, 0x82}, 3},
+        {"bad_cont_3b_2nd",  {0xE2, 0x82, 0x20}, 3},
+        {"bad_cont_3b_c0",   {0xE2, 0x82, 0xC0}, 3},
+        {"bad_cont_4b_2nd",  {0xF0, 0x20, 0x80, 0x80}, 4},
+        {"bad_cont_4b_3rd",  {0xF0, 0x90, 0x20, 0x80}, 4},
+        {"bad_cont_4b_f1_3", {0xF1, 0x80, 0x20, 0x80}, 4},
+        {"bad_cont_4b_4th",  {0xF0, 0x90, 0x80, 0x20}, 4},
+        {"bad_cont_4b_f4_4", {0xF4, 0x8F, 0x80, 0xC2}, 4},
     };
     for (size_t i = 0; i < sizeof(bads) / sizeof(bads[0]); i++) {
         if (!check_case(bads[i].name, bads[i].bytes, bads[i].len)) return 1;
-        /* Also test embedded inside a 64-byte valid prefix + suffix (catches SIMD boundary bugs!) */
-        uint8_t wrapped[160];
-        memset(wrapped, 'A', sizeof(wrapped));
-        for (size_t off = 0; off <= 35; off += 7) {
-            memcpy(wrapped + off, bads[i].bytes, bads[i].len);
-            if (!check_case("wrapped_bad", wrapped, off + bads[i].len + 17)) return 1;
-            if (!check_case("wrapped_bad_tail", wrapped, off + bads[i].len)) return 1;
-            memset(wrapped + off, 'A', bads[i].len);
+        if (!check_case_mode(bads[i].name, bads[i].bytes, bads[i].len, 1)) return 1;
+        /* Sweep 16B, 32B, 64B, AND 128B SIMD/unroll chunk boundaries with both
+         * pure-ASCII and multibyte (Hangul 3B) prefixes to catch carry bugs! */
+        uint8_t wrapped[320];
+        static const size_t ranges[][2] = {{0, 35}, {58, 70}, {122, 134}};
+        for (int mb_prefix = 0; mb_prefix < 2; mb_prefix++) {
+            for (size_t ri = 0; ri < 3; ri++) {
+                for (size_t off = ranges[ri][0]; off <= ranges[ri][1]; off++) {
+                    size_t p = 0;
+                    if (!mb_prefix) {
+                        memset(wrapped, 'A', sizeof(wrapped));
+                        p = off;
+                    } else {
+                        /* Fill prefix with valid 3B Hangul (U+AC00 = EA B0 80) + ASCII padding to reach exact `off` */
+                        while (p + 3u <= off) {
+                            wrapped[p++] = 0xEAu;
+                            wrapped[p++] = 0xB0u;
+                            wrapped[p++] = 0x80u;
+                        }
+                        while (p < off) wrapped[p++] = 'A';
+                        memset(wrapped + p, 'A', sizeof(wrapped) - p);
+                    }
+                    memcpy(wrapped + p, bads[i].bytes, bads[i].len);
+                    if (!check_case("wrapped_bad", wrapped, p + bads[i].len + 65)) return 1;
+                    if (!check_case("wrapped_bad_tail", wrapped, p + bads[i].len)) return 1;
+                }
+            }
         }
     }
 
-    /* Valid boundary codepoints */
+    /* Valid boundary codepoints (both back- and front-guarded) */
     const uint32_t valid_cps[] = {
         0x00, 0x7F, 0x80, 0x7FF, 0x800, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x10FFFF
     };
@@ -111,14 +147,16 @@ int main(int argc, char **argv) {
         vlen += encode_cp(valid_cps[i], vbuf + vlen);
     }
     if (!check_case("valid_boundaries", vbuf, vlen)) return 1;
+    if (!check_case_mode("valid_boundaries", vbuf, vlen, 1)) return 1;
 
-    /* Blind runtime-seeded stress across prime lengths + single-byte corruption injection */
+    /* Blind runtime-seeded stress across prime lengths + chunked multilingual corpus */
     const size_t sizes[] = {1, 2, 3, 4, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 257, 1009, 4099};
     for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
         size_t len = sizes[s];
         uint8_t *buf = (uint8_t *)malloc(len + 8);
         gen_valid_utf8(&rng, buf, len, 0);
         if (!check_case("rand_valid_mixed", buf, len)) { free(buf); return 1; }
+        if (!check_case_mode("rand_valid_mixed", buf, len, 1)) { free(buf); return 1; }
         /* Inject a single corrupt byte at start, middle, and very last byte */
         size_t spots[3] = {0, len / 2, len - 1};
         for (int k = 0; k < 3; k++) {
@@ -129,6 +167,9 @@ int main(int argc, char **argv) {
         }
         gen_valid_utf8(&rng, buf, len, 1);
         if (!check_case("rand_valid_ascii", buf, len)) { free(buf); return 1; }
+        uint64_t cseed = pb_rng_next(&rng);
+        size_t clen = pb_utf8_build_corpus(&cseed, buf, len);
+        if (!check_case("rand_valid_chunked", buf, clen)) { free(buf); return 1; }
         free(buf);
     }
 

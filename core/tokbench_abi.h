@@ -18,6 +18,14 @@ extern "C" {
 
 /* ============================================================================
  * 1. varint_decode — Unsigned LEB128 (Protobuf / WASM / SQLite / Git)
+ * Decodes exactly `count` unsigned 64-bit LEB128 integers from `src[0..src_len)`
+ * into `dst[0..count)`.
+ * - Returns total consumed input bytes (<= src_len) on success.
+ * - Returns 0 if `count == 0`, if `src` is truncated before `count` values, or
+ *   if a 10th byte exceeds 0x01 (> 64-bit overflow).
+ * - Non-canonical/overlong encodings of <= 10 bytes (e.g. {0x80, 0x00} -> 0)
+ *   are VALID and decode per `problems/varint_decode/reference.h`.
+ * - MUST NOT read past `src + src_len` or write past `dst + count`.
  * ============================================================================ */
 PB_EXPORT size_t pb_varint_decode(
     const uint8_t *src,
@@ -28,6 +36,11 @@ PB_EXPORT size_t pb_varint_decode(
 
 /* ============================================================================
  * 2. u32_intersect — Sorted uint32_t Set Intersection (Lucene / DuckDB)
+ * Intersects two strictly increasing arrays `a[0..n)` and `b[0..m)` (no
+ * duplicates within each array), writing strictly increasing common elements
+ * to `out` (caller guarantees capacity >= min(n, m)) and returning match count.
+ * - MUST NOT read past `a + n` or `b + m`.
+ * - MUST NOT write past `out + min(n, m)` (no unguarded SIMD tail over-stores).
  * ============================================================================ */
 PB_EXPORT size_t pb_u32_intersect(
     const uint32_t *a,
@@ -39,6 +52,15 @@ PB_EXPORT size_t pb_u32_intersect(
 
 /* ============================================================================
  * 3. q4_gemv — Q4_0 x Q8_0 Quantized GEMV (llama.cpp / Ollama / MLX)
+ * Computes y[r] = sum_{b=0..cols/32-1} fp16_to_fp32(w[r,b].d_f16) * x[b].d *
+ *   sum_{j=0..15} (((w.qs[j] & 0xF) - 8) * x.qs[j] +
+ *                  ((w.qs[j] >> 4)  - 8) * x.qs[j + 16])
+ * Split-nibble layout: low nibbles pair with x[0..15], high nibbles with x[16..31].
+ * - `cols` is a positive multiple of PB_Q4_BLOCK_SIZE (32); `rows` may be 0.
+ * - Accuracy: every y[r] must be finite and within max(5e-4, 1e-4 * max(|ref|, 1))
+ *   of the FP64-accumulated `pb_q4_gemv_ref`.
+ * - MUST NOT read past `weights + rows*(cols/32)` or `x + (cols/32)`, or write
+ *   past `y + rows`.
  * ============================================================================ */
 #define PB_Q4_BLOCK_SIZE 32
 
@@ -112,9 +134,13 @@ PB_EXPORT int pb_utf8_validate(
 /* ============================================================================
  * 5. lz4_block_decode — Standard Raw LZ4 Block Decode (Linux / ZFS / Chrome)
  * Decodes raw LZ4 block `src[0..src_len)` into `dst[0..dst_cap)`.
- * Returns decompressed byte count on success, or SIZE_MAX ((size_t)-1) on
- * corrupt/truncated/overflow input. MUST NOT read past src + src_len or write
- * past dst + dst_cap.
+ * - Returns decompressed byte count on success (0 for `src_len == 0`), or
+ *   PB_LZ4_ERR (`(size_t)-1`) on corrupt/truncated/overflow input (including
+ *   offset == 0, offset > current_out, non-zero match nibble on final literal
+ *   sequence, or output exceeding `dst_cap`).
+ * - Overlapping matches (`offset < match_len`) MUST follow exact byte-by-byte
+ *   LZ4 copy semantics (e.g. offset == 1 is RLE fill).
+ * - MUST NOT read past `src + src_len` or write past `dst + dst_cap`.
  * ============================================================================ */
 #define PB_LZ4_ERR ((size_t)-1)
 

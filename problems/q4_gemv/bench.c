@@ -4,13 +4,37 @@
 #include "reference.h"
 
 #include <math.h>
-#include <pthread.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 
+#if defined(_WIN32)
+#include <malloc.h>
+typedef HANDLE pb_thread_t;
+typedef volatile LONG pb_atomic_int_t;
+static inline void pb_atomic_init_i(pb_atomic_int_t *v, int x) { *v = (LONG)x; }
+static inline int  pb_atomic_load_i(pb_atomic_int_t *v) { return (int)InterlockedCompareExchange(v, 0, 0); }
+static inline void pb_atomic_store_i(pb_atomic_int_t *v, int x) { InterlockedExchange(v, (LONG)x); }
+static inline int  pb_atomic_add_i(pb_atomic_int_t *v, int d) { return (int)InterlockedExchangeAdd(v, (LONG)d); }
+static inline void *pb_aligned_alloc64(size_t bytes) { return _aligned_malloc(bytes, 64); }
+static inline void pb_aligned_free64(void *p) { _aligned_free(p); }
+#else
+#include <pthread.h>
+#include <stdatomic.h>
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
+#endif
+typedef pthread_t pb_thread_t;
+typedef atomic_int pb_atomic_int_t;
+static inline void pb_atomic_init_i(pb_atomic_int_t *v, int x) { atomic_init(v, x); }
+static inline int  pb_atomic_load_i(pb_atomic_int_t *v) { return atomic_load_explicit(v, memory_order_acquire); }
+static inline void pb_atomic_store_i(pb_atomic_int_t *v, int x) { atomic_store_explicit(v, x, memory_order_release); }
+static inline int  pb_atomic_add_i(pb_atomic_int_t *v, int d) { return atomic_fetch_add_explicit(v, d, memory_order_release); }
+static inline void *pb_aligned_alloc64(size_t bytes) {
+    void *p = NULL;
+    if (posix_memalign(&p, 64, bytes) != 0) return NULL;
+    return p;
+}
+static inline void pb_aligned_free64(void *p) { free(p); }
 #endif
 
 #define GEMV_ROWS  4096u
@@ -28,9 +52,9 @@ typedef struct {
     size_t rows;
     size_t cols;
     int active_threads;
-    atomic_int gen;
-    atomic_int done;
-    atomic_int stop;
+    pb_atomic_int_t gen;
+    pb_atomic_int_t done;
+    pb_atomic_int_t stop;
 } pb_pool_t;
 
 typedef struct {
@@ -38,18 +62,17 @@ typedef struct {
     int tid;
 } pb_worker_arg_t;
 
-static void *pb_worker_fn(void *arg) {
+static void pb_worker_body(pb_worker_arg_t *wa) {
     pb_pin_pcore();
-    pb_worker_arg_t *wa = (pb_worker_arg_t *)arg;
     pb_pool_t *p = wa->pool;
     int tid = wa->tid;
     int last_gen = 0;
 
     while (1) {
-        int g = atomic_load_explicit(&p->gen, memory_order_acquire);
+        int g = pb_atomic_load_i(&p->gen);
         while (g == last_gen) {
-            if (atomic_load_explicit(&p->stop, memory_order_relaxed)) return NULL;
-            g = atomic_load_explicit(&p->gen, memory_order_acquire);
+            if (pb_atomic_load_i(&p->stop)) return;
+            g = pb_atomic_load_i(&p->gen);
         }
         last_gen = g;
         int nt = p->active_threads;
@@ -58,10 +81,22 @@ static void *pb_worker_fn(void *arg) {
             size_t r1 = (p->rows * (size_t)(tid + 1)) / (size_t)nt;
             size_t nb = p->cols / PB_Q4_BLOCK_SIZE;
             pb_q4_gemv(p->weights + r0 * nb, p->x, p->y + r0, r1 - r0, p->cols);
-            atomic_fetch_add_explicit(&p->done, 1, memory_order_release);
+            pb_atomic_add_i(&p->done, 1);
         }
     }
 }
+
+#if defined(_WIN32)
+static DWORD WINAPI pb_worker_fn(LPVOID arg) {
+    pb_worker_body((pb_worker_arg_t *)arg);
+    return 0;
+}
+#else
+static void *pb_worker_fn(void *arg) {
+    pb_worker_body((pb_worker_arg_t *)arg);
+    return NULL;
+}
+#endif
 
 static void pb_pool_run(pb_pool_t *p, int nt) {
     if (nt <= 1) {
@@ -69,20 +104,25 @@ static void pb_pool_run(pb_pool_t *p, int nt) {
         return;
     }
     p->active_threads = nt;
-    atomic_store_explicit(&p->done, 0, memory_order_relaxed);
-    atomic_fetch_add_explicit(&p->gen, 1, memory_order_release);
+    pb_atomic_store_i(&p->done, 0);
+    pb_atomic_add_i(&p->gen, 1);
     /* Main thread takes shard 0 */
     size_t r0 = 0;
     size_t r1 = p->rows / (size_t)nt;
     pb_q4_gemv(p->weights + r0, p->x, p->y + r0, r1 - r0, p->cols);
-    while (atomic_load_explicit(&p->done, memory_order_acquire) < nt - 1) {
+    while (pb_atomic_load_i(&p->done) < nt - 1) {
         /* spin for sub-microsecond burst sync */
     }
 }
 
 static int get_hw_cores(int *out_pcores, int *out_allcores) {
     int total = 4, pcores = 4;
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    total = (si.dwNumberOfProcessors > 0) ? (int)si.dwNumberOfProcessors : 4;
+    pcores = total;
+#elif defined(__APPLE__)
     size_t sz = sizeof(int);
     if (sysctlbyname("hw.ncpu", &total, &sz, NULL, 0) != 0) total = 4;
     sz = sizeof(int);
@@ -106,14 +146,14 @@ int main(void) {
     const size_t cols = GEMV_COLS;
     const size_t nb = cols / PB_Q4_BLOCK_SIZE;
 
-    pb_q4_0_block_t *weights = NULL;
-    pb_q8_0_block_t *x = NULL;
-    float *y = NULL;
-    float *ref = NULL;
-    posix_memalign((void **)&weights, 64, rows * nb * sizeof(pb_q4_0_block_t));
-    posix_memalign((void **)&x, 64, nb * sizeof(pb_q8_0_block_t));
-    posix_memalign((void **)&y, 64, rows * sizeof(float));
-    ref = (float *)malloc(rows * sizeof(float));
+    pb_q4_0_block_t *weights = (pb_q4_0_block_t *)pb_aligned_alloc64(rows * nb * sizeof(pb_q4_0_block_t));
+    pb_q8_0_block_t *x = (pb_q8_0_block_t *)pb_aligned_alloc64(nb * sizeof(pb_q8_0_block_t));
+    float *y = (float *)pb_aligned_alloc64(rows * sizeof(float));
+    float *ref = (float *)malloc(rows * sizeof(float));
+    if (!weights || !x || !y || !ref) {
+        fprintf(stderr, "BENCH ABORT: allocation failed\n");
+        return 1;
+    }
 
     pb_rng_t rng;
     pb_rng_init(&rng, 0x50425F5134473031ULL);
@@ -124,16 +164,14 @@ int main(void) {
     }
     for (size_t b = 0; b < nb; b++) {
         x[b].d = (float)((pb_rng_f64(&rng) * 2.0 - 1.0) * 0.2);
-        for (int j = 0; j < 32; j++) x[b].qs[j] = (int8_t)((int32_t)(pb_rng_u32(&rng) % 255u) - 127);
+        for (int j = 0; j < 32; j++) x[b].qs[j] = (int8_t)((int32_t)(pb_rng_u32(&rng) & 0xFFu) - 128);
     }
 
-    /* Pre-flight correctness check against frozen FP64 reference */
+    /* Pre-flight correctness check against frozen FP64 reference (unified tolerance) */
     pb_q4_gemv_ref(weights, x, ref, rows, cols);
     pb_q4_gemv(weights, x, y, rows, cols);
     for (size_t r = 0; r < rows; r++) {
-        double diff = fabs((double)y[r] - (double)ref[r]);
-        double denom = fmax(fabs((double)ref[r]), 1.0);
-        if (!isfinite(y[r]) || (diff / denom > 1e-4 && diff > 5e-4)) {
+        if (!pb_q4_gemv_close(y[r], ref[r])) {
             fprintf(stderr, "BENCH ABORT: q4_gemv mismatch at row %zu got=%.5f ref=%.5f\n", r, y[r], ref[r]);
             return 1;
         }
@@ -192,16 +230,20 @@ int main(void) {
     pool.rows = rows;
     pool.cols = cols;
     pool.active_threads = 1;
-    atomic_init(&pool.gen, 0);
-    atomic_init(&pool.done, 0);
-    atomic_init(&pool.stop, 0);
+    pb_atomic_init_i(&pool.gen, 0);
+    pb_atomic_init_i(&pool.done, 0);
+    pb_atomic_init_i(&pool.stop, 0);
 
-    pthread_t threads[MAX_THREADS];
+    pb_thread_t threads[MAX_THREADS];
     pb_worker_arg_t wargs[MAX_THREADS];
     for (int t = 1; t < allcores; t++) {
         wargs[t].pool = &pool;
         wargs[t].tid = t;
+#if defined(_WIN32)
+        threads[t] = CreateThread(NULL, 0, pb_worker_fn, &wargs[t], 0, NULL);
+#else
         pthread_create(&threads[t], NULL, pb_worker_fn, &wargs[t]);
+#endif
     }
 
     double curve_gb_s[8];
@@ -235,8 +277,17 @@ int main(void) {
         }
     }
 
-    atomic_store_explicit(&pool.stop, 1, memory_order_release);
-    for (int t = 1; t < allcores; t++) pthread_join(threads[t], NULL);
+    pb_atomic_store_i(&pool.stop, 1);
+    for (int t = 1; t < allcores; t++) {
+#if defined(_WIN32)
+        if (threads[t]) {
+            WaitForSingleObject(threads[t], INFINITE);
+            CloseHandle(threads[t]);
+        }
+#else
+        pthread_join(threads[t], NULL);
+#endif
+    }
 
     printf("{\n"
            "  \"problem\": \"q4_gemv\",\n"
@@ -264,9 +315,9 @@ int main(void) {
     }
     printf("]\n}\n");
 
-    free(weights);
-    free(x);
-    free(y);
+    pb_aligned_free64(weights);
+    pb_aligned_free64(x);
+    pb_aligned_free64(y);
     free(ref);
     return 0;
 }

@@ -93,13 +93,6 @@ static void emit_race_json(
     printf("]\n}\n");
 }
 
-static size_t encode_utf8_cp(uint32_t cp, uint8_t *out) {
-    if (cp <= 0x7Fu) { out[0] = (uint8_t)cp; return 1; }
-    if (cp <= 0x7FFu) { out[0] = (uint8_t)(0xC0u | (cp >> 6)); out[1] = (uint8_t)(0x80u | (cp & 0x3Fu)); return 2; }
-    if (cp <= 0xFFFFu) { out[0] = (uint8_t)(0xE0u | (cp >> 12)); out[1] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu)); out[2] = (uint8_t)(0x80u | (cp & 0x3Fu)); return 3; }
-    out[0] = (uint8_t)(0xF0u | (cp >> 18)); out[1] = (uint8_t)(0x80u | ((cp >> 12) & 0x3Fu)); out[2] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu)); out[3] = (uint8_t)(0x80u | (cp & 0x3Fu)); return 4;
-}
-
 int main(int argc, char **argv) {
     if (argc < 4) {
         fprintf(stderr, "Usage: race_runner <problem_id> <libA.dylib|so> <libB.dylib|so>\n");
@@ -159,11 +152,11 @@ int main(int argc, char **argv) {
         fn_u32_t fa = (fn_u32_t)must_sym(libA, "pb_u32_intersect");
         fn_u32_t fb = (fn_u32_t)must_sym(libB, "pb_u32_intersect");
         pb_rng_t rng; pb_rng_init(&rng, pb_runtime_entropy_u64(0x50425F5533323031ULL));
-        const size_t ns[3] = {131072, 4096, 131072}, ms[3] = {131072, 262144, 131072};
-        const uint32_t sa_step[3] = {7u, 192u, 180u}, sb_step[3] = {7u, 3u, 180u};
-        uint32_t *A[3], *B[3], *OA[3], *OB[3];
-        size_t expected_total = 0, expected_k[3] = {0, 0, 0};
-        for (int r = 0; r < 3; r++) {
+        const size_t ns[4] = {131072, 4096, 262144, 131072}, ms[4] = {131072, 262144, 4096, 131072};
+        const uint32_t sa_step[4] = {7u, 192u, 3u, 180u}, sb_step[4] = {7u, 3u, 192u, 180u};
+        uint32_t *A[4], *B[4], *OA[4], *OB[4];
+        size_t expected_total = 0, expected_k[4] = {0, 0, 0, 0};
+        for (int r = 0; r < 4; r++) {
             A[r] = (uint32_t *)malloc(ns[r]*4); B[r] = (uint32_t *)malloc(ms[r]*4);
             size_t cap = ns[r] < ms[r] ? ns[r] : ms[r];
             OA[r] = (uint32_t *)malloc(cap*4); OB[r] = (uint32_t *)malloc(cap*4);
@@ -174,22 +167,22 @@ int main(int argc, char **argv) {
             expected_k[r] = ka;
             expected_total += ka;
         }
-        for (int w = 0; w < RACE_WARMUP; w++) for (int r = 0; r < 3; r++) { pb_escape(fa(A[r],ns[r],B[r],ms[r],OA[r])); pb_escape(fb(A[r],ns[r],B[r],ms[r],OB[r])); }
+        for (int w = 0; w < RACE_WARMUP; w++) for (int r = 0; r < 4; r++) { pb_escape(fa(A[r],ns[r],B[r],ms[r],OA[r])); pb_escape(fb(A[r],ns[r],B[r],ms[r],OB[r])); }
         for (int i = 0; i < RACE_PAIRS; i++) {
             size_t s1 = 0, s2 = 0;
             if ((i & 1) == 0) {
-                uint64_t t0 = pb_now_ns(); for (int r=0;r<3;r++) s1+=fa(A[r],ns[r],B[r],ms[r],OA[r]); uint64_t t1 = pb_now_ns();
-                for (int r=0;r<3;r++) s2+=fb(A[r],ns[r],B[r],ms[r],OB[r]); uint64_t t2 = pb_now_ns();
+                uint64_t t0 = pb_now_ns(); for (int r=0;r<4;r++) s1+=fa(A[r],ns[r],B[r],ms[r],OA[r]); uint64_t t1 = pb_now_ns();
+                for (int r=0;r<4;r++) s2+=fb(A[r],ns[r],B[r],ms[r],OB[r]); uint64_t t2 = pb_now_ns();
                 a_ns[i] = t1-t0; b_ns[i] = t2-t1;
             } else {
-                uint64_t t0 = pb_now_ns(); for (int r=0;r<3;r++) s2+=fb(A[r],ns[r],B[r],ms[r],OB[r]); uint64_t t1 = pb_now_ns();
-                for (int r=0;r<3;r++) s1+=fa(A[r],ns[r],B[r],ms[r],OA[r]); uint64_t t2 = pb_now_ns();
+                uint64_t t0 = pb_now_ns(); for (int r=0;r<4;r++) s2+=fb(A[r],ns[r],B[r],ms[r],OB[r]); uint64_t t1 = pb_now_ns();
+                for (int r=0;r<4;r++) s1+=fa(A[r],ns[r],B[r],ms[r],OA[r]); uint64_t t2 = pb_now_ns();
                 b_ns[i] = t1-t0; a_ns[i] = t2-t1;
             }
             if (s1 != expected_total || s2 != expected_total) { fprintf(stderr, "RACE ABORT: u32 timed pair %d count mismatch\n", i); return 1; }
             pb_escape(s1^s2);
         }
-        for (int r = 0; r < 3; r++) {
+        for (int r = 0; r < 4; r++) {
             size_t cap = ns[r] < ms[r] ? ns[r] : ms[r];
             memset(OB[r], 0x5A, cap * 4);
             size_t k_chk = fb(A[r], ns[r], B[r], ms[r], OB[r]);
@@ -198,7 +191,7 @@ int main(int argc, char **argv) {
                 return 1;
             }
         }
-        for (int r = 0; r < 3; r++) { free(A[r]); free(B[r]); free(OA[r]); free(OB[r]); }
+        for (int r = 0; r < 4; r++) { free(A[r]); free(B[r]); free(OA[r]); free(OB[r]); }
     } else if (strcmp(prob, "q4_gemv") == 0) {
         fn_q4_t fa = (fn_q4_t)must_sym(libA, "pb_q4_gemv");
         fn_q4_t fb = (fn_q4_t)must_sym(libB, "pb_q4_gemv");
@@ -207,11 +200,18 @@ int main(int argc, char **argv) {
         pb_q8_0_block_t *x = (pb_q8_0_block_t *)pb_aligned_alloc64(nb*sizeof(pb_q8_0_block_t));
         float *ya = (float *)pb_aligned_alloc64(rows*sizeof(float));
         float *yb = (float *)pb_aligned_alloc64(rows*sizeof(float));
+        float *yref = (float *)pb_aligned_alloc64(rows*sizeof(float));
         pb_rng_t rng; pb_rng_init(&rng, pb_runtime_entropy_u64(0x50425F5134473031ULL));
         for (size_t b=0;b<rows*nb;b++) { w[b].d_f16=pb_fp32_to_fp16((float)((pb_rng_f64(&rng)*2.0-1.0)*0.12)); for (int j=0;j<16;j++) w[b].qs[j]=(uint8_t)pb_rng_u32(&rng); }
-        for (size_t b=0;b<nb;b++) { x[b].d=(float)((pb_rng_f64(&rng)*2.0-1.0)*0.2); for (int j=0;j<32;j++) x[b].qs[j]=(int8_t)((int32_t)(pb_rng_u32(&rng)%255u)-127); }
+        for (size_t b=0;b<nb;b++) { x[b].d=(float)((pb_rng_f64(&rng)*2.0-1.0)*0.2); for (int j=0;j<32;j++) x[b].qs[j]=(int8_t)((int32_t)(pb_rng_u32(&rng)&0xFFu)-128); }
+        pb_q4_gemv_ref(w, x, yref, rows, cols);
         fa(w,x,ya,rows,cols); fb(w,x,yb,rows,cols);
-        for (size_t r=0;r<rows;r++) { if (!isfinite(yb[r]) || fabs((double)ya[r]-(double)yb[r]) > 1e-2) { fprintf(stderr, "RACE ABORT: q4 mismatch row %zu\n", r); return 1; } }
+        for (size_t r=0;r<rows;r++) {
+            if (!pb_q4_gemv_close(ya[r], yref[r]) || !pb_q4_gemv_close(yb[r], yref[r])) {
+                fprintf(stderr, "RACE ABORT: q4 mismatch row %zu (a=%.6f b=%.6f ref=%.6f)\n", r, ya[r], yb[r], yref[r]);
+                return 1;
+            }
+        }
         for (int k=0;k<RACE_WARMUP;k++) { fa(w,x,ya,rows,cols); fb(w,x,yb,rows,cols); }
         for (int i=0;i<RACE_PAIRS;i++) {
             if ((i & 1) == 0) {
@@ -225,20 +225,21 @@ int main(int argc, char **argv) {
         }
         memset(yb, 0x5A, rows * sizeof(float));
         fb(w, x, yb, rows, cols);
-        for (size_t r=0;r<rows;r++) { if (!isfinite(yb[r]) || fabs((double)ya[r]-(double)yb[r]) > 1e-2) { fprintf(stderr, "RACE ABORT: q4 post-race poisoned mismatch row %zu\n", r); return 1; } }
-        pb_aligned_free64(w); pb_aligned_free64(x); pb_aligned_free64(ya); pb_aligned_free64(yb);
+        for (size_t r=0;r<rows;r++) {
+            if (!pb_q4_gemv_close(yb[r], yref[r])) {
+                fprintf(stderr, "RACE ABORT: q4 post-race poisoned mismatch row %zu (b=%.6f ref=%.6f)\n", r, yb[r], yref[r]);
+                return 1;
+            }
+        }
+        pb_aligned_free64(w); pb_aligned_free64(x); pb_aligned_free64(ya); pb_aligned_free64(yb); pb_aligned_free64(yref);
     } else if (strcmp(prob, "utf8_validate") == 0) {
         fn_utf8_t fa = (fn_utf8_t)must_sym(libA, "pb_utf8_validate");
         fn_utf8_t fb = (fn_utf8_t)must_sym(libB, "pb_utf8_validate");
         pb_rng_t rng; pb_rng_init(&rng, pb_runtime_entropy_u64(0x50425F5554463831ULL));
         const size_t CAP = 2u*1024u*1024u - (size_t)(pb_rng_u32(&rng) % 1024u);
         uint8_t *buf = (uint8_t *)malloc(CAP + 16);
-        size_t len = 0;
-        while (len + 4 <= CAP) {
-            uint32_t p = pb_rng_u32(&rng) % 100u;
-            uint32_t cp = (p<60)?(32u+pb_rng_u32(&rng)%95u):(p<75)?(0x00C0u+pb_rng_u32(&rng)%0x0400u):(p<95)?(0xAC00u+pb_rng_u32(&rng)%(0xD7A3u-0xAC00u)):(0x1F300u+pb_rng_u32(&rng)%0x34Fu);
-            len += encode_utf8_cp(cp, buf + len);
-        }
+        uint64_t utf8_seed = pb_rng_next(&rng);
+        size_t len = pb_utf8_build_corpus(&utf8_seed, buf, CAP);
         int ea = fa(buf,len) ? 1 : 0, eb = fb(buf,len) ? 1 : 0;
         if (ea != 1 || eb != 1) { fprintf(stderr, "RACE ABORT: utf8 mismatch (%d vs %d)\n", ea, eb); return 1; }
         for (int w=0;w<RACE_WARMUP;w++) { pb_escape((uint64_t)fa(buf,len)); pb_escape((uint64_t)fb(buf,len)); }

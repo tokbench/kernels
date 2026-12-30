@@ -49,6 +49,7 @@ static inline uint64_t pb_parse_seed(int argc, char **argv) {
 typedef struct {
     void  *base;
     size_t map_len;
+    size_t data_offset;
     size_t data_bytes;
     void  *ptr;
     size_t size;
@@ -75,7 +76,7 @@ static inline uint64_t pb_runtime_entropy_u64(uint64_t salt) {
     return pb_rng_next(&mix);
 }
 
-static inline pb_guarded_buf_t pb_alloc_guarded(size_t size, size_t align) {
+static inline pb_guarded_buf_t pb_alloc_guarded_ex(size_t size, size_t align, int guard_front) {
     pb_guarded_buf_t g;
     memset(&g, 0, sizeof(g));
     if (align == 0) align = 1;
@@ -88,7 +89,9 @@ static inline pb_guarded_buf_t pb_alloc_guarded(size_t size, size_t align) {
     size_t data_pages = (size + align + page_sz - 1) / page_sz;
     if (data_pages == 0) data_pages = 1;
     size_t data_bytes = data_pages * page_sz;
-    size_t total_len  = data_bytes + page_sz;
+    size_t front_pages = guard_front ? 1u : 0u;
+    size_t data_offset = front_pages * page_sz;
+    size_t total_len  = data_offset + data_bytes + page_sz;
 
     void *base = VirtualAlloc(NULL, total_len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!base) {
@@ -96,7 +99,14 @@ static inline pb_guarded_buf_t pb_alloc_guarded(size_t size, size_t align) {
         exit(2);
     }
     DWORD old_prot = 0;
-    if (!VirtualProtect((uint8_t *)base + data_bytes, page_sz, PAGE_NOACCESS, &old_prot)) {
+    if (guard_front) {
+        if (!VirtualProtect((uint8_t *)base, page_sz, PAGE_NOACCESS, &old_prot)) {
+            fprintf(stderr, "FATAL: VirtualProtect front guard page failed\n");
+            VirtualFree(base, 0, MEM_RELEASE);
+            exit(2);
+        }
+    }
+    if (!VirtualProtect((uint8_t *)base + data_offset + data_bytes, page_sz, PAGE_NOACCESS, &old_prot)) {
         fprintf(stderr, "FATAL: VirtualProtect guard page failed\n");
         VirtualFree(base, 0, MEM_RELEASE);
         exit(2);
@@ -108,7 +118,9 @@ static inline pb_guarded_buf_t pb_alloc_guarded(size_t size, size_t align) {
     size_t data_pages = (size + align + page_sz - 1) / page_sz;
     if (data_pages == 0) data_pages = 1;
     size_t data_bytes = data_pages * page_sz;
-    size_t total_len  = data_bytes + page_sz;
+    size_t front_pages = guard_front ? 1u : 0u;
+    size_t data_offset = front_pages * page_sz;
+    size_t total_len  = data_offset + data_bytes + page_sz;
 
     void *base = mmap(NULL, total_len, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -116,31 +128,56 @@ static inline pb_guarded_buf_t pb_alloc_guarded(size_t size, size_t align) {
         fprintf(stderr, "FATAL: mmap failed (%zu bytes)\n", size);
         exit(2);
     }
-    if (mprotect((uint8_t *)base + data_bytes, page_sz, PROT_NONE) != 0) {
+    if (guard_front) {
+        if (mprotect((uint8_t *)base, page_sz, PROT_NONE) != 0) {
+            fprintf(stderr, "FATAL: mprotect front guard page failed\n");
+            munmap(base, total_len);
+            exit(2);
+        }
+    }
+    if (mprotect((uint8_t *)base + data_offset + data_bytes, page_sz, PROT_NONE) != 0) {
         fprintf(stderr, "FATAL: mprotect guard page failed\n");
+        munmap(base, total_len);
         exit(2);
     }
 #endif
 
-    memset(base, 0xA5, data_bytes);
-    uintptr_t guard_addr = (uintptr_t)((uint8_t *)base + data_bytes);
-    uintptr_t start_addr = (guard_addr - size) & ~(uintptr_t)(align - 1);
+    uint8_t *data_base = (uint8_t *)base + data_offset;
+    memset(data_base, 0xA5, data_bytes);
+    uintptr_t start_addr;
+    if (guard_front) {
+        /* Place buffer immediately after front PROT_NONE page so ptr[-1] faults. */
+        start_addr = (uintptr_t)data_base;
+    } else {
+        /* Place buffer right before back PROT_NONE page so ptr[size] faults. */
+        uintptr_t guard_addr = (uintptr_t)(data_base + data_bytes);
+        start_addr = (guard_addr - size) & ~(uintptr_t)(align - 1);
+    }
 
-    g.base       = base;
-    g.map_len    = total_len;
-    g.data_bytes = data_bytes;
-    g.ptr        = (void *)start_addr;
-    g.size       = size;
+    g.base        = base;
+    g.map_len     = total_len;
+    g.data_offset = data_offset;
+    g.data_bytes  = data_bytes;
+    g.ptr         = (void *)start_addr;
+    g.size        = size;
     return g;
+}
+
+static inline pb_guarded_buf_t pb_alloc_guarded(size_t size, size_t align) {
+    return pb_alloc_guarded_ex(size, align, 0);
+}
+
+static inline pb_guarded_buf_t pb_alloc_guarded_front(size_t size, size_t align) {
+    return pb_alloc_guarded_ex(size, align, 1);
 }
 
 static inline void pb_free_guarded(pb_guarded_buf_t *g) {
     if (g && g->base) {
-        const uint8_t *base_b = (const uint8_t *)g->base;
+        const uint8_t *data_b = (const uint8_t *)g->base + g->data_offset;
         const uint8_t *ptr_b  = (const uint8_t *)g->ptr;
-        size_t front_slack = (size_t)(ptr_b - base_b);
+        size_t front_slack = (size_t)(ptr_b - data_b);
         for (size_t i = 0; i < front_slack; i++) {
-            if (base_b[i] != 0xA5u) {
+            if (data_b[i] != 0xA5u) {
                 fprintf(stderr, "FATAL: guard buffer underflow canary corrupted at offset -%zu\n",
                         front_slack - i);
                 exit(1);
@@ -148,7 +185,7 @@ static inline void pb_free_guarded(pb_guarded_buf_t *g) {
         }
         size_t back_start = front_slack + g->size;
         for (size_t i = back_start; i < g->data_bytes; i++) {
-            if (base_b[i] != 0xA5u) {
+            if (data_b[i] != 0xA5u) {
                 fprintf(stderr, "FATAL: guard buffer overflow slack canary corrupted at offset +%zu\n",
                         i - back_start);
                 exit(1);

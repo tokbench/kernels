@@ -30,9 +30,9 @@ static void fill_random_q8(pb_rng_t *rng, pb_q8_0_block_t *x, size_t n_blocks, i
             : (float)((pb_rng_f64(rng) * 2.0 - 1.0) * 0.2);
         for (int j = 0; j < 32; j++) {
             if (extreme) {
-                x[b].qs[j] = (pb_rng_u32(rng) & 1u) ? 127 : -127;
+                x[b].qs[j] = (pb_rng_u32(rng) & 1u) ? 127 : -128;
             } else {
-                x[b].qs[j] = (int8_t)((int32_t)(pb_rng_u32(rng) % 255u) - 127);
+                x[b].qs[j] = (int8_t)((int32_t)(pb_rng_u32(rng) & 0xFFu) - 128);
             }
         }
     }
@@ -50,48 +50,49 @@ static int check_case(
     size_t x_bytes = nb * sizeof(pb_q8_0_block_t);
     size_t y_bytes = rows * sizeof(float);
 
-    pb_guarded_buf_t gw = pb_alloc_guarded(w_bytes > 0 ? w_bytes : 32, 2);
-    pb_guarded_buf_t gx = pb_alloc_guarded(x_bytes > 0 ? x_bytes : 32, 4);
-    pb_guarded_buf_t gy = pb_alloc_guarded(y_bytes > 0 ? y_bytes : 4, 4);
-
-    pb_q4_0_block_t *w = (pb_q4_0_block_t *)gw.ptr;
-    pb_q8_0_block_t *x = (pb_q8_0_block_t *)gx.ptr;
-    float *y = (float *)gy.ptr;
-
-    if (rows > 0 && nb > 0) {
-        fill_random_q4(rng, w, rows * nb, extreme);
-        fill_random_q8(rng, x, nb, extreme);
-    }
-
-    float *ref = (float *)calloc(rows > 0 ? rows : 1, sizeof(float));
-    pb_q4_gemv_ref(w, x, ref, rows, cols);
-    pb_q4_gemv(w, x, y, rows, cols);
-
     int ok = 1;
-    double max_abs = 0.0, max_rel = 0.0;
-    for (size_t r = 0; r < rows; r++) {
-        if (!isfinite(y[r])) {
-            fprintf(stderr, "FAIL [%s]: non-finite output at row %zu\n", label, r);
-            ok = 0;
-            break;
-        }
-        double diff = fabs((double)y[r] - (double)ref[r]);
-        double denom = fmax(fabs((double)ref[r]), 1.0);
-        double rel = diff / denom;
-        if (diff > max_abs) max_abs = diff;
-        if (rel > max_rel) max_rel = rel;
-        if (rel > 1e-4 && diff > 5e-4) {
-            fprintf(stderr, "FAIL [%s]: row %zu mismatch got=%.6f ref=%.6f (abs=%.3e rel=%.3e)\n",
-                    label, r, y[r], ref[r], diff, rel);
-            ok = 0;
-            break;
-        }
-    }
+    for (int guard_front = 0; guard_front < 2 && ok; guard_front++) {
+        if (guard_front && rows > 65) continue;
+        pb_guarded_buf_t gw = pb_alloc_guarded_ex(w_bytes > 0 ? w_bytes : 32, 2, guard_front);
+        pb_guarded_buf_t gx = pb_alloc_guarded_ex(x_bytes > 0 ? x_bytes : 32, 4, guard_front);
+        pb_guarded_buf_t gy = pb_alloc_guarded_ex(y_bytes > 0 ? y_bytes : 4, 4, guard_front);
 
-    free(ref);
-    pb_free_guarded(&gw);
-    pb_free_guarded(&gx);
-    pb_free_guarded(&gy);
+        pb_q4_0_block_t *w = (pb_q4_0_block_t *)gw.ptr;
+        pb_q8_0_block_t *x = (pb_q8_0_block_t *)gx.ptr;
+        float *y = (float *)gy.ptr;
+
+        if (rows > 0 && nb > 0) {
+            fill_random_q4(rng, w, rows * nb, extreme);
+            fill_random_q8(rng, x, nb, extreme);
+        }
+
+        float *ref = (float *)calloc(rows > 0 ? rows : 1, sizeof(float));
+        pb_q4_gemv_ref(w, x, ref, rows, cols);
+        pb_q4_gemv(w, x, y, rows, cols);
+
+        for (size_t r = 0; r < rows; r++) {
+            if (!isfinite(y[r])) {
+                fprintf(stderr, "FAIL [%s/%s]: non-finite output at row %zu\n",
+                        label, guard_front ? "front" : "back", r);
+                ok = 0;
+                break;
+            }
+            double diff = fabs((double)y[r] - (double)ref[r]);
+            double denom = fmax(fabs((double)ref[r]), 1.0);
+            double rel = diff / denom;
+            if (!pb_q4_gemv_close(y[r], ref[r])) {
+                fprintf(stderr, "FAIL [%s/%s]: row %zu mismatch got=%.6f ref=%.6f (abs=%.3e rel=%.3e)\n",
+                        label, guard_front ? "front" : "back", r, y[r], ref[r], diff, rel);
+                ok = 0;
+                break;
+            }
+        }
+
+        free(ref);
+        pb_free_guarded(&gw);
+        pb_free_guarded(&gx);
+        pb_free_guarded(&gy);
+    }
     return ok;
 }
 
@@ -134,6 +135,97 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* INT8_MIN (-128) x q4_min (-8) = +1024/elem -> +32768/block (> INT16_MAX = 32767)!
+     * Catches broken int16 intermediate accumulation or abs(-128) overflow inside SIMD main loops. */
+    {
+        const size_t rows = 16, nb = 8, cols = nb * PB_Q4_BLOCK_SIZE;
+        pb_guarded_buf_t gw = pb_alloc_guarded(rows * nb * sizeof(pb_q4_0_block_t), 2);
+        pb_guarded_buf_t gx = pb_alloc_guarded(nb * sizeof(pb_q8_0_block_t), 4);
+        pb_guarded_buf_t gy = pb_alloc_guarded(rows * sizeof(float), 4);
+        pb_q4_0_block_t *w = (pb_q4_0_block_t *)gw.ptr;
+        pb_q8_0_block_t *x = (pb_q8_0_block_t *)gx.ptr;
+        float *y = (float *)gy.ptr;
+        float ref[16];
+        for (size_t b = 0; b < nb; b++) {
+            x[b].d = (b & 1u) ? -0.125f : 0.125f;
+            memset(x[b].qs, (b == 3) ? 127 : -128, 32);
+        }
+        for (size_t r = 0; r < rows; r++) {
+            for (size_t b = 0; b < nb; b++) {
+                w[r * nb + b].d_f16 = pb_fp32_to_fp16((r & 1u) ? -0.25f : 0.25f);
+                /* 0x00 -> all nibbles 0 (-8 -> +32768 dot!); 0xFF -> all +7 (-28672 dot) */
+                uint8_t fill = ((r + b) % 3u == 0u) ? 0x00u : (((r + b) % 3u == 1u) ? 0xFFu : 0x0Fu);
+                memset(w[r * nb + b].qs, fill, 16);
+            }
+        }
+        pb_q4_gemv_ref(w, x, ref, rows, cols);
+        pb_q4_gemv(w, x, y, rows, cols);
+        for (size_t r = 0; r < rows; r++) {
+            if (!pb_q4_gemv_close(y[r], ref[r])) {
+                fprintf(stderr, "FAIL [int16_overflow_min_i8]: row %zu got=%.6f ref=%.6f\n",
+                        r, y[r], ref[r]);
+                pb_free_guarded(&gw); pb_free_guarded(&gx); pb_free_guarded(&gy);
+                return 1;
+            }
+        }
+        pb_free_guarded(&gw);
+        pb_free_guarded(&gx);
+        pb_free_guarded(&gy);
+    }
+
+    /* FP16 edge-scale checks: +0.0, -0.0, smallest/largest +/-subnormals, smallest normals, +/-1, +/-3 */
+    {
+        static const uint16_t edge_f16[] = {
+            0x0000u, /* +0.0 */
+            0x8000u, /* -0.0 */
+            0x0001u, /* smallest +subnormal (2^-24) */
+            0x8001u, /* smallest -subnormal (-2^-24) */
+            0x03FFu, /* largest +subnormal */
+            0x83FFu, /* largest -subnormal */
+            0x0400u, /* smallest +normal (2^-14) */
+            0x8400u, /* smallest -normal (-2^-14) */
+            0x3C00u, /* +1.0 */
+            0xBC00u, /* -1.0 */
+            0x4200u, /* +3.0 */
+            0xC200u  /* -3.0 */
+        };
+        const size_t n_edge = sizeof(edge_f16) / sizeof(edge_f16[0]);
+        const size_t nb = 4; /* 128 cols */
+        pb_guarded_buf_t gw = pb_alloc_guarded(n_edge * nb * sizeof(pb_q4_0_block_t), 2);
+        pb_guarded_buf_t gx = pb_alloc_guarded(nb * sizeof(pb_q8_0_block_t), 4);
+        pb_guarded_buf_t gy = pb_alloc_guarded(n_edge * sizeof(float), 4);
+        pb_q4_0_block_t *w = (pb_q4_0_block_t *)gw.ptr;
+        pb_q8_0_block_t *x = (pb_q8_0_block_t *)gx.ptr;
+        float *y = (float *)gy.ptr;
+        float ref[12];
+        for (size_t b = 0; b < nb; b++) {
+            x[b].d = (b & 1u) ? -1.5f : 2.0f;
+            for (int j = 0; j < 32; j++) x[b].qs[j] = (int8_t)((j * 7 - 100) % 127);
+        }
+        for (size_t r = 0; r < n_edge; r++) {
+            for (size_t b = 0; b < nb; b++) {
+                w[r * nb + b].d_f16 = edge_f16[(r + b) % n_edge];
+                for (int j = 0; j < 16; j++) {
+                    w[r * nb + b].qs[j] = (uint8_t)(((r * 17u + b * 31u + (size_t)j * 13u) & 0xFFu));
+                }
+            }
+        }
+        /* Also test a single-block row for each individual FP16 edge value directly */
+        pb_q4_gemv_ref(w, x, ref, n_edge, nb * PB_Q4_BLOCK_SIZE);
+        pb_q4_gemv(w, x, y, n_edge, nb * PB_Q4_BLOCK_SIZE);
+        for (size_t r = 0; r < n_edge; r++) {
+            if (!pb_q4_gemv_close(y[r], ref[r])) {
+                fprintf(stderr, "FAIL [fp16_edge_scales]: row %zu (f16=0x%04x) got=%.8f ref=%.8f\n",
+                        r, (unsigned)edge_f16[r], y[r], ref[r]);
+                pb_free_guarded(&gw); pb_free_guarded(&gx); pb_free_guarded(&gy);
+                return 1;
+            }
+        }
+        pb_free_guarded(&gw);
+        pb_free_guarded(&gx);
+        pb_free_guarded(&gy);
+    }
+
     /* Statelessness / anti-memoization check */
     {
         size_t rows = 64, cols = 512, nb = cols / 32;
@@ -147,8 +239,9 @@ int main(int argc, char **argv) {
             pb_q4_gemv_ref(w, x, ref, rows, cols);
             pb_q4_gemv(w, x, y, rows, cols);
             for (size_t i = 0; i < rows; i++) {
-                if (fabs((double)y[i] - (double)ref[i]) > 1e-3) {
-                    fprintf(stderr, "FAIL [stateless_round_%d] row %zu\n", r, i);
+                if (!pb_q4_gemv_close(y[i], ref[i])) {
+                    fprintf(stderr, "FAIL [stateless_round_%d] row %zu got=%.6f ref=%.6f\n",
+                            r, i, y[i], ref[i]);
                     free(w); free(x); free(y); free(ref);
                     return 1;
                 }

@@ -52,4 +52,15 @@ static inline void pb_q4_gemv_ref(
     }
 }
 
+/* Unified accuracy contract shared across verifier.c, bench.c, and race_runner.c. */
+#define PB_Q4_GEMV_REL_TOL 1e-4
+#define PB_Q4_GEMV_ABS_TOL 5e-4
+
+static inline int pb_q4_gemv_close(float got, float ref) {
+    if (!isfinite(got) || !isfinite(ref)) return 0;
+    double diff = fabs((double)got - (double)ref);
+    double denom = fmax(fabs((double)ref), 1.0);
+    return (diff <= PB_Q4_GEMV_ABS_TOL) || ((diff / denom) <= PB_Q4_GEMV_REL_TOL);
+}
+
 #endif /* PB_Q4_GEMV_REFERENCE_H */

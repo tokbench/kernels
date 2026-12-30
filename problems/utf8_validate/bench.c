@@ -10,49 +10,13 @@
 #define WARMUP_RUNS  5
 #define BENCH_RUNS   40
 
-static size_t encode_cp_b(uint32_t cp, uint8_t *out) {
-    if (cp <= 0x7Fu) { out[0] = (uint8_t)cp; return 1; }
-    if (cp <= 0x7FFu) {
-        out[0] = (uint8_t)(0xC0u | (cp >> 6));
-        out[1] = (uint8_t)(0x80u | (cp & 0x3Fu));
-        return 2;
-    }
-    if (cp <= 0xFFFFu) {
-        out[0] = (uint8_t)(0xE0u | (cp >> 12));
-        out[1] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
-        out[2] = (uint8_t)(0x80u | (cp & 0x3Fu));
-        return 3;
-    }
-    out[0] = (uint8_t)(0xF0u | (cp >> 18));
-    out[1] = (uint8_t)(0x80u | ((cp >> 12) & 0x3Fu));
-    out[2] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
-    out[3] = (uint8_t)(0x80u | (cp & 0x3Fu));
-    return 4;
-}
-
 int main(void) {
     pb_pin_pcore();
 
-    pb_rng_t rng;
-    pb_rng_init(&rng, 0x50425F5554463831ULL);
-
+    uint64_t seed = 0x50425F5554463831ULL;
     uint8_t *buf = (uint8_t *)malloc(CORPUS_BYTES + 16);
-    size_t len = 0;
-    /* Realistic multilingual JSON/Web corpus: 60% ASCII, 15% 2B, 20% Korean 3B, 5% Emoji 4B */
-    while (len + 4 <= CORPUS_BYTES) {
-        uint32_t p = pb_rng_u32(&rng) % 100u;
-        uint32_t cp;
-        if (p < 60u) {
-            cp = 32u + (pb_rng_u32(&rng) % 95u);
-        } else if (p < 75u) {
-            cp = 0x00C0u + (pb_rng_u32(&rng) % 0x0400u);
-        } else if (p < 95u) {
-            cp = 0xAC00u + (pb_rng_u32(&rng) % (0xD7A3u - 0xAC00u));
-        } else {
-            cp = 0x1F300u + (pb_rng_u32(&rng) % 0x34Fu);
-        }
-        len += encode_cp_b(cp, buf + len);
-    }
+    /* Realistic chunked multilingual JSON/Web corpus (ASCII runs + 2B/3B/4B spans) */
+    size_t len = pb_utf8_build_corpus(&seed, buf, CORPUS_BYTES);
 
     if (!pb_utf8_validate_ref(buf, len) || !pb_utf8_validate(buf, len)) {
         fprintf(stderr, "BENCH ABORT: utf8_validate failed on valid benchmark corpus\n");

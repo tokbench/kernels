@@ -40,35 +40,40 @@ static int check_case(
     size_t count,
     size_t align
 ) {
-    pb_guarded_buf_t g_src = pb_alloc_guarded(src_len > 0 ? src_len : 1, align);
-    pb_guarded_buf_t g_dst = pb_alloc_guarded(count > 0 ? count * sizeof(uint64_t) : 8, 8);
-    if (src_len > 0) memcpy(g_src.ptr, raw_src, src_len);
-
     uint64_t *ref_dst = (uint64_t *)calloc(count > 0 ? count : 1, sizeof(uint64_t));
     size_t ref_ret = pb_varint_decode_ref(raw_src, src_len, ref_dst, count);
-    size_t got_ret = pb_varint_decode((const uint8_t *)g_src.ptr, src_len,
-                                      (uint64_t *)g_dst.ptr, count);
 
     int ok = 1;
-    if (got_ret != ref_ret) {
-        fprintf(stderr, "FAIL [%s]: return mismatch got=%zu ref=%zu (count=%zu, src_len=%zu)\n",
-                label, got_ret, ref_ret, count, src_len);
-        ok = 0;
-    } else if (ref_ret > 0 && count > 0) {
-        const uint64_t *got_dst = (const uint64_t *)g_dst.ptr;
-        for (size_t i = 0; i < count; i++) {
-            if (got_dst[i] != ref_dst[i]) {
-                fprintf(stderr, "FAIL [%s]: value mismatch at idx %zu: got=0x%llx ref=0x%llx\n",
-                        label, i, (unsigned long long)got_dst[i], (unsigned long long)ref_dst[i]);
-                ok = 0;
-                break;
+    for (int guard_front = 0; guard_front < 2 && ok; guard_front++) {
+        pb_guarded_buf_t g_src = pb_alloc_guarded_ex(src_len > 0 ? src_len : 1, align, guard_front);
+        pb_guarded_buf_t g_dst = pb_alloc_guarded_ex(count > 0 ? count * sizeof(uint64_t) : 8, 8, guard_front);
+        if (src_len > 0) memcpy(g_src.ptr, raw_src, src_len);
+
+        size_t got_ret = pb_varint_decode((const uint8_t *)g_src.ptr, src_len,
+                                          (uint64_t *)g_dst.ptr, count);
+
+        if (got_ret != ref_ret) {
+            fprintf(stderr, "FAIL [%s/%s]: return mismatch got=%zu ref=%zu (count=%zu, src_len=%zu)\n",
+                    label, guard_front ? "front" : "back", got_ret, ref_ret, count, src_len);
+            ok = 0;
+        } else if (ref_ret > 0 && count > 0) {
+            const uint64_t *got_dst = (const uint64_t *)g_dst.ptr;
+            for (size_t i = 0; i < count; i++) {
+                if (got_dst[i] != ref_dst[i]) {
+                    fprintf(stderr, "FAIL [%s/%s]: value mismatch at idx %zu: got=0x%llx ref=0x%llx\n",
+                            label, guard_front ? "front" : "back", i,
+                            (unsigned long long)got_dst[i], (unsigned long long)ref_dst[i]);
+                    ok = 0;
+                    break;
+                }
             }
         }
+
+        pb_free_guarded(&g_src);
+        pb_free_guarded(&g_dst);
     }
 
     free(ref_dst);
-    pb_free_guarded(&g_src);
-    pb_free_guarded(&g_dst);
     return ok;
 }
 
@@ -103,7 +108,20 @@ int main(int argc, char **argv) {
         if (!check_case("corners_truncated", enc_corners, enc_len - trim, n_corners, 1)) return 1;
     }
 
-    /* 3. Malformed 10th byte / overlong (>64-bit) checks */
+    /* 3. Non-canonical/overlong valid encodings (<= 10 bytes, 10th <= 0x01) per reference.h */
+    uint8_t overlong_2b_zero[2]  = {0x80, 0x00};
+    uint8_t overlong_3b_one[3]   = {0x81, 0x80, 0x00};
+    uint8_t overlong_10b_zero[10]= {0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x00};
+    uint8_t overlong_10b_msb[10] = {0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x01};
+    uint8_t overlong_mix[18]     = {0x80, 0x00, 0x2A, 0x81, 0x80, 0x00, 0x7F,
+                                    0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x00, 0x05};
+    if (!check_case("overlong_2b_zero", overlong_2b_zero, sizeof(overlong_2b_zero), 1, 1)) return 1;
+    if (!check_case("overlong_3b_one", overlong_3b_one, sizeof(overlong_3b_one), 1, 1)) return 1;
+    if (!check_case("overlong_10b_zero", overlong_10b_zero, sizeof(overlong_10b_zero), 1, 1)) return 1;
+    if (!check_case("overlong_10b_msb", overlong_10b_msb, sizeof(overlong_10b_msb), 1, 1)) return 1;
+    if (!check_case("overlong_mix_stream", overlong_mix, sizeof(overlong_mix), 6, 1)) return 1;
+
+    /* 4. Malformed 10th byte / overlong (>64-bit) checks */
     uint8_t bad_10th_02[10] = {0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x02};
     uint8_t bad_10th_7f[10] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x7F};
     uint8_t bad_11bytes[11] = {0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x01};
@@ -112,6 +130,37 @@ int main(int argc, char **argv) {
     if (!check_case("malformed_10th_7f", bad_10th_7f, sizeof(bad_10th_7f), 1, 1)) return 1;
     if (!check_case("malformed_11bytes", bad_11bytes, sizeof(bad_11bytes), 1, 1)) return 1;
     if (!check_case("truncated_single_byte", trunc_1b, sizeof(trunc_1b), 1, 1)) return 1;
+
+    /* 4b. Bulk SIMD-loop-interior malformed 10th/11th-byte checks (count=256).
+     * Catches SIMD fast-paths that only validate the 10th byte in the scalar tail! */
+    {
+        const uint8_t *bad_seqs[3] = {bad_10th_02, bad_10th_7f, bad_11bytes};
+        const size_t bad_lens[3]   = {sizeof(bad_10th_02), sizeof(bad_10th_7f), sizeof(bad_11bytes)};
+        const size_t inject_pos[]  = {0, 1, 15, 16, 31, 32, 63, 64, 127, 128, 255};
+        const size_t bulk_cnt = 256;
+        uint8_t *stream = (uint8_t *)malloc(bulk_cnt * 10 + 32);
+        for (int bi = 0; bi < 3; bi++) {
+            for (size_t pi = 0; pi < sizeof(inject_pos) / sizeof(inject_pos[0]); pi++) {
+                size_t bad_idx = inject_pos[pi];
+                size_t slen = 0;
+                for (size_t i = 0; i < bulk_cnt; i++) {
+                    if (i == bad_idx) {
+                        memcpy(stream + slen, bad_seqs[bi], bad_lens[bi]);
+                        slen += bad_lens[bi];
+                    } else {
+                        slen += pb_varint_encode_one(gen_val_by_dist(&rng, 1), stream + slen);
+                    }
+                }
+                char lbl[64];
+                snprintf(lbl, sizeof(lbl), "bulk_malformed_t%d_at%zu", bi, bad_idx);
+                if (!check_case(lbl, stream, slen, bulk_cnt, 1)) {
+                    free(stream);
+                    return 1;
+                }
+            }
+        }
+        free(stream);
+    }
 
     /* 4. Blind runtime-seeded randomized stress across sizes & distributions */
     const size_t sizes[] = {1, 2, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 257, 1009, 4099};
