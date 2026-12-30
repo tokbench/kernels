@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
+          - os: xcode-27
             target_id: apple_silicon_arm64
             ext: dylib
           - os: ubuntu-latest
