@@ -11,6 +11,60 @@
     { "name": "sparse", "n": 131072, "m": 131072, "max_step": 180, "overlap_approx": "1%" },
     { "name": "wide_step", "n": 131072, "m": 131072, "max_step": 40000, "overlap_approx": "0.005%" }
   ],
+  "variant_notes": {
+    "scalar": {
+      "status": "baseline",
+      "bottleneck": "branch mispredictions (~2.0 GB/s)",
+      "takeaway": "Portable C11 two-pointer baseline; ~520-545 us across all three regimes."
+    },
+    "bitset64": {
+      "status": "rejected",
+      "bottleneck": "unpredictable per-64-bucket inner loops and low occupancy on sparse",
+      "takeaway": "Loses 2.2x vs 4u16_addp on dense and regresses below scalar (0.64x) on sparse."
+    },
+    "2u16": {
+      "status": "suboptimal",
+      "spills_m3_pro": "0 / 0",
+      "bottleneck": "pointer-advance serial chain under-saturates wide OoO load/NEON pipes",
+      "takeaway": "4.8x vs scalar on dense, but 1.5x slower than 4u16_addp."
+    },
+    "4u16_addp": {
+      "status": "regime_winner",
+      "spills_m3_pro": "0 / 0",
+      "bottleneck": "L2 load-port/pointer-chain bound (~15.8 GB/s dense); 64K-bucket cliff on wide_step (~3 elems/bucket)",
+      "takeaway": "Fastest on dense (7.30x) and sparse (6.23x) on M3 Pro using scalar ldr + paired vpaddq 1-fmov. Must guard average step > ~1024 and fall back to 4u32."
+    },
+    "4u16_umov": {
+      "status": "rejected",
+      "spills_m3_pro": "0 / 0",
+      "bottleneck": "16 SIMD->GPR umov/mov.s lane crossings per iteration",
+      "takeaway": "Single-variable control proving NEON umov costs +16.4% dense / +22.2% sparse vs scalar ldr w."
+    },
+    "4u32": {
+      "status": "regime_winner",
+      "spills_m3_pro": "0 / 0",
+      "bottleneck": "4-lane 32-bit comparison throughput (no bucketing overhead)",
+      "takeaway": "Best on wide_step (6.42x vs scalar, 16.1x faster than 4u16_addp) and near-tied on sparse (5.99x) with zero bucket-cliff risk."
+    },
+    "4u8": {
+      "status": "rejected",
+      "spills_m3_pro": "0 / 0",
+      "bottleneck": "256-value bucket boundary refilling overhead (compositional non-linearity)",
+      "takeaway": "16-lane vceqq_u8 loses 2.14x vs 4u16_addp on dense and collapses to 0.39x on sparse and 0.15x on wide_step."
+    },
+    "6u16": {
+      "status": "rejected",
+      "spills_m3_pro": "38 / 14",
+      "bottleneck": "ARM64 31-GPR exhaustion causing hot-loop stack spills",
+      "takeaway": "Spills 38 GPRs on dense (1.93x slower than 4u16_addp); re-test only on wider-GPR ISAs (e.g., x86 APX)."
+    }
+  },
+  "guidance": [
+    "Do not re-test bitset64, 4u8 (256-bucketing), 6u16 (38 GPR spills), or umov lane extraction on Apple M3 Pro.",
+    "Any full kernel using 4u16 must guard large average steps (> ~1024) and dispatch to 4u32 or a non-bucketed path to avoid the wide_step cliff.",
+    "Re-run on new silicon (M4/M5, Graviton4/SVE2, Zen 5/AVX-512, Arrow Lake/APX) to detect register-count or SIMD-width flips.",
+    "Unexplored headroom on M3 Pro: adaptive block-skip / galloping inside sparse balanced runs, Roaring/bitmap hybrids for dense clusters, and x86 AVX2/AVX-512 or SVE2 MATCH variants."
+  ],
   "recorded_runs": [
     {
       "sku_id": "apple_m3_pro_6p6e_arm64",

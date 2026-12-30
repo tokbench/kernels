@@ -44,14 +44,29 @@ static inline void pb_aligned_free64(void *p) { free(p); }
 #include <stdlib.h>
 #include <string.h>
 
-#define RACE_WARMUP 4
-#define RACE_PAIRS  24
+#define RACE_WARMUP      4
+#define RACE_PAIRS       24
+#define MAX_RACE_REGIMES 8
 
 typedef size_t (*fn_varint_t)(const uint8_t *, size_t, uint64_t *, size_t);
 typedef size_t (*fn_u32_t)(const uint32_t *, size_t, const uint32_t *, size_t, uint32_t *);
 typedef void   (*fn_q4_t)(const pb_q4_0_block_t *, const pb_q8_0_block_t *, float *, size_t, size_t);
 typedef int    (*fn_utf8_t)(const uint8_t *, size_t);
 typedef size_t (*fn_lz4_t)(const uint8_t *, size_t, uint8_t *, size_t);
+
+typedef struct {
+    const char *name;
+    double work_units;
+    double unit_divisor;
+    const char *unit;
+    const uint64_t *a_ns;
+    const uint64_t *b_ns;
+} pb_race_regime_t;
+
+static double pb_throughput(double work_units, double unit_divisor, double ns) {
+    if (work_units <= 0.0 || unit_divisor <= 0.0 || ns <= 0.0) return 0.0;
+    return (work_units / (ns * 1e-9)) / unit_divisor;
+}
 
 static void *must_sym(pb_lib_t lib, const char *sym) {
     void *p = pb_dlsym(lib, sym);
@@ -66,7 +81,12 @@ static void emit_race_json(
     const char *problem,
     const uint64_t *a_ns,
     const uint64_t *b_ns,
-    int n
+    int n,
+    double work_units,
+    double unit_divisor,
+    const char *unit,
+    const pb_race_regime_t *regimes,
+    int n_regimes
 ) {
     pb_race_stats_t rs = pb_compute_race_stats(a_ns, b_ns, n);
     int promoted = (rs.ci95_low > 1.015) ? 1 : 0;
@@ -82,11 +102,66 @@ static void emit_race_json(
            "  \"p50_b_ns\": %.1f,\n"
            "  \"wins_b\": %d,\n"
            "  \"promotion_threshold\": 1.015,\n"
-           "  \"promoted_v2_ok\": %s,\n"
-           "  \"raw_pairs_ns\": [",
+           "  \"promoted_v2_ok\": %s,\n",
            problem, rs.pairs, rs.median_ratio, rs.ci95_low, rs.ci95_high,
            rs.peak_a_ns, rs.peak_b_ns, rs.p50_a_ns, rs.p50_b_ns,
            rs.wins_b, promoted ? "true" : "false");
+    if (unit && work_units > 0.0 && unit_divisor > 0.0) {
+        printf("  \"throughput_unit\": \"%s\",\n"
+               "  \"peak_a_throughput\": %.3f,\n"
+               "  \"peak_b_throughput\": %.3f,\n"
+               "  \"p50_a_throughput\": %.3f,\n"
+               "  \"p50_b_throughput\": %.3f,\n",
+               unit,
+               pb_throughput(work_units, unit_divisor, rs.peak_a_ns),
+               pb_throughput(work_units, unit_divisor, rs.peak_b_ns),
+               pb_throughput(work_units, unit_divisor, rs.p50_a_ns),
+               pb_throughput(work_units, unit_divisor, rs.p50_b_ns));
+    }
+    if (regimes && n_regimes > 0) {
+        pb_race_stats_t rstats[MAX_RACE_REGIMES];
+        double sum_p50_b = 0.0;
+        for (int r = 0; r < n_regimes; r++) {
+            rstats[r] = pb_compute_race_stats(regimes[r].a_ns, regimes[r].b_ns, n);
+            sum_p50_b += rstats[r].p50_b_ns;
+        }
+        printf("  \"regimes\": [\n");
+        for (int r = 0; r < n_regimes; r++) {
+            double share_pct = (sum_p50_b > 0.0) ? (100.0 * rstats[r].p50_b_ns / sum_p50_b) : 0.0;
+            printf("    {\n"
+                   "      \"name\": \"%s\",\n"
+                   "      \"median_ratio\": %.4f,\n"
+                   "      \"ci95_low\": %.4f,\n"
+                   "      \"ci95_high\": %.4f,\n"
+                   "      \"peak_a_ns\": %.1f,\n"
+                   "      \"peak_b_ns\": %.1f,\n"
+                   "      \"p50_a_ns\": %.1f,\n"
+                   "      \"p50_b_ns\": %.1f,\n"
+                   "      \"wins_b\": %d,\n"
+                   "      \"share_b_pct\": %.2f",
+                   regimes[r].name,
+                   rstats[r].median_ratio, rstats[r].ci95_low, rstats[r].ci95_high,
+                   rstats[r].peak_a_ns, rstats[r].peak_b_ns,
+                   rstats[r].p50_a_ns, rstats[r].p50_b_ns,
+                   rstats[r].wins_b, share_pct);
+            if (regimes[r].unit && regimes[r].work_units > 0.0 && regimes[r].unit_divisor > 0.0) {
+                printf(",\n"
+                       "      \"throughput_unit\": \"%s\",\n"
+                       "      \"peak_a_throughput\": %.3f,\n"
+                       "      \"peak_b_throughput\": %.3f,\n"
+                       "      \"p50_a_throughput\": %.3f,\n"
+                       "      \"p50_b_throughput\": %.3f",
+                       regimes[r].unit,
+                       pb_throughput(regimes[r].work_units, regimes[r].unit_divisor, rstats[r].peak_a_ns),
+                       pb_throughput(regimes[r].work_units, regimes[r].unit_divisor, rstats[r].peak_b_ns),
+                       pb_throughput(regimes[r].work_units, regimes[r].unit_divisor, rstats[r].p50_a_ns),
+                       pb_throughput(regimes[r].work_units, regimes[r].unit_divisor, rstats[r].p50_b_ns));
+            }
+            printf("\n    }%s\n", (r + 1 < n_regimes) ? "," : "");
+        }
+        printf("  ],\n");
+    }
+    printf("  \"raw_pairs_ns\": [");
     for (int i = 0; i < n; i++) {
         printf("%s[%llu,%llu]", i ? "," : "", (unsigned long long)a_ns[i], (unsigned long long)b_ns[i]);
     }
@@ -109,11 +184,21 @@ int main(int argc, char **argv) {
     }
 
     uint64_t a_ns[RACE_PAIRS], b_ns[RACE_PAIRS];
+    uint64_t reg_a_ns[MAX_RACE_REGIMES][RACE_PAIRS];
+    uint64_t reg_b_ns[MAX_RACE_REGIMES][RACE_PAIRS];
+    pb_race_regime_t regimes[MAX_RACE_REGIMES];
+    int n_regimes = 0;
+    double work_units = 0.0;
+    double unit_divisor = 1.0;
+    const char *unit = NULL;
 
     if (strcmp(prob, "varint_decode") == 0) {
         fn_varint_t fa = (fn_varint_t)must_sym(libA, "pb_varint_decode");
         fn_varint_t fb = (fn_varint_t)must_sym(libB, "pb_varint_decode");
         const size_t N = 500000u;
+        work_units = (double)N;
+        unit_divisor = 1e6;
+        unit = "Mvals/s";
         pb_rng_t rng; pb_rng_init(&rng, pb_runtime_entropy_u64(0x50425F5641523031ULL));
         uint8_t *src = (uint8_t *)malloc(N * 10);
         uint64_t *da = (uint64_t *)malloc(N * sizeof(uint64_t));
@@ -152,10 +237,12 @@ int main(int argc, char **argv) {
         fn_u32_t fa = (fn_u32_t)must_sym(libA, "pb_u32_intersect");
         fn_u32_t fb = (fn_u32_t)must_sym(libB, "pb_u32_intersect");
         pb_rng_t rng; pb_rng_init(&rng, pb_runtime_entropy_u64(0x50425F5533323031ULL));
+        static const char *const reg_names[4] = { "dense", "skewed", "skewed_rev", "sparse" };
         const size_t ns[4] = {131072, 4096, 262144, 131072}, ms[4] = {131072, 262144, 4096, 131072};
         const uint32_t sa_step[4] = {7u, 192u, 3u, 180u}, sb_step[4] = {7u, 3u, 192u, 180u};
         uint32_t *A[4], *B[4], *OA[4], *OB[4];
         size_t expected_total = 0, expected_k[4] = {0, 0, 0, 0};
+        size_t total_elems = 0;
         for (int r = 0; r < 4; r++) {
             A[r] = (uint32_t *)malloc(ns[r]*4); B[r] = (uint32_t *)malloc(ms[r]*4);
             size_t cap = ns[r] < ms[r] ? ns[r] : ms[r];
@@ -166,18 +253,57 @@ int main(int argc, char **argv) {
             if (ka != kb || (ka > 0 && memcmp(OA[r], OB[r], ka*4) != 0)) { fprintf(stderr, "RACE ABORT: mismatch regime %d\n", r); return 1; }
             expected_k[r] = ka;
             expected_total += ka;
+            total_elems += ns[r] + ms[r];
+            regimes[r].name = reg_names[r];
+            regimes[r].work_units = (double)(ns[r] + ms[r]);
+            regimes[r].unit_divisor = 1e6;
+            regimes[r].unit = "Melems/s";
+            regimes[r].a_ns = reg_a_ns[r];
+            regimes[r].b_ns = reg_b_ns[r];
         }
+        n_regimes = 4;
+        work_units = (double)total_elems;
+        unit_divisor = 1e6;
+        unit = "Melems/s";
         for (int w = 0; w < RACE_WARMUP; w++) for (int r = 0; r < 4; r++) { pb_escape(fa(A[r],ns[r],B[r],ms[r],OA[r])); pb_escape(fb(A[r],ns[r],B[r],ms[r],OB[r])); }
         for (int i = 0; i < RACE_PAIRS; i++) {
             size_t s1 = 0, s2 = 0;
             if ((i & 1) == 0) {
-                uint64_t t0 = pb_now_ns(); for (int r=0;r<4;r++) s1+=fa(A[r],ns[r],B[r],ms[r],OA[r]); uint64_t t1 = pb_now_ns();
-                for (int r=0;r<4;r++) s2+=fb(A[r],ns[r],B[r],ms[r],OB[r]); uint64_t t2 = pb_now_ns();
-                a_ns[i] = t1-t0; b_ns[i] = t2-t1;
+                uint64_t t0 = pb_now_ns();
+                uint64_t tr = t0;
+                for (int r = 0; r < 4; r++) {
+                    s1 += fa(A[r], ns[r], B[r], ms[r], OA[r]);
+                    uint64_t tn = pb_now_ns();
+                    reg_a_ns[r][i] = tn - tr;
+                    tr = tn;
+                }
+                a_ns[i] = tr - t0;
+                uint64_t t1 = tr;
+                for (int r = 0; r < 4; r++) {
+                    s2 += fb(A[r], ns[r], B[r], ms[r], OB[r]);
+                    uint64_t tn = pb_now_ns();
+                    reg_b_ns[r][i] = tn - tr;
+                    tr = tn;
+                }
+                b_ns[i] = tr - t1;
             } else {
-                uint64_t t0 = pb_now_ns(); for (int r=0;r<4;r++) s2+=fb(A[r],ns[r],B[r],ms[r],OB[r]); uint64_t t1 = pb_now_ns();
-                for (int r=0;r<4;r++) s1+=fa(A[r],ns[r],B[r],ms[r],OA[r]); uint64_t t2 = pb_now_ns();
-                b_ns[i] = t1-t0; a_ns[i] = t2-t1;
+                uint64_t t0 = pb_now_ns();
+                uint64_t tr = t0;
+                for (int r = 0; r < 4; r++) {
+                    s2 += fb(A[r], ns[r], B[r], ms[r], OB[r]);
+                    uint64_t tn = pb_now_ns();
+                    reg_b_ns[r][i] = tn - tr;
+                    tr = tn;
+                }
+                b_ns[i] = tr - t0;
+                uint64_t t1 = tr;
+                for (int r = 0; r < 4; r++) {
+                    s1 += fa(A[r], ns[r], B[r], ms[r], OA[r]);
+                    uint64_t tn = pb_now_ns();
+                    reg_a_ns[r][i] = tn - tr;
+                    tr = tn;
+                }
+                a_ns[i] = tr - t1;
             }
             if (s1 != expected_total || s2 != expected_total) { fprintf(stderr, "RACE ABORT: u32 timed pair %d count mismatch\n", i); return 1; }
             pb_escape(s1^s2);
@@ -196,6 +322,11 @@ int main(int argc, char **argv) {
         fn_q4_t fa = (fn_q4_t)must_sym(libA, "pb_q4_gemv");
         fn_q4_t fb = (fn_q4_t)must_sym(libB, "pb_q4_gemv");
         const size_t rows = 4096, cols = 4096, nb = cols / 32;
+        work_units = (double)(rows * nb * sizeof(pb_q4_0_block_t) +
+                              nb * sizeof(pb_q8_0_block_t) +
+                              rows * sizeof(float));
+        unit_divisor = 1e9;
+        unit = "GB/s";
         pb_q4_0_block_t *w = (pb_q4_0_block_t *)pb_aligned_alloc64(rows*nb*sizeof(pb_q4_0_block_t));
         pb_q8_0_block_t *x = (pb_q8_0_block_t *)pb_aligned_alloc64(nb*sizeof(pb_q8_0_block_t));
         float *ya = (float *)pb_aligned_alloc64(rows*sizeof(float));
@@ -240,6 +371,9 @@ int main(int argc, char **argv) {
         uint8_t *buf = (uint8_t *)malloc(CAP + 16);
         uint64_t utf8_seed = pb_rng_next(&rng);
         size_t len = pb_utf8_build_corpus(&utf8_seed, buf, CAP);
+        work_units = (double)len;
+        unit_divisor = 1e9;
+        unit = "GB/s";
         int ea = fa(buf,len) ? 1 : 0, eb = fb(buf,len) ? 1 : 0;
         if (ea != 1 || eb != 1) { fprintf(stderr, "RACE ABORT: utf8 mismatch (%d vs %d)\n", ea, eb); return 1; }
         for (int w=0;w<RACE_WARMUP;w++) { pb_escape((uint64_t)fa(buf,len)); pb_escape((uint64_t)fb(buf,len)); }
@@ -264,6 +398,9 @@ int main(int argc, char **argv) {
         fn_lz4_t fa = (fn_lz4_t)must_sym(libA, "pb_lz4_block_decode");
         fn_lz4_t fb = (fn_lz4_t)must_sym(libB, "pb_lz4_block_decode");
         const size_t RAW = 2u*1024u*1024u;
+        work_units = (double)RAW;
+        unit_divisor = 1e9;
+        unit = "GB/s";
         uint8_t *raw=(uint8_t*)malloc(RAW), *comp=(uint8_t*)malloc(RAW+RAW/16+1024), *da=(uint8_t*)malloc(RAW), *db=(uint8_t*)malloc(RAW);
         uint64_t lz4_seed = pb_runtime_entropy_u64(0x50425F4C5A343031ULL);
         pb_lz4_build_corpus(&lz4_seed, raw, RAW);
@@ -292,7 +429,7 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    emit_race_json(prob, a_ns, b_ns, RACE_PAIRS);
+    emit_race_json(prob, a_ns, b_ns, RACE_PAIRS, work_units, unit_divisor, unit, regimes, n_regimes);
     pb_dlclose(libA);
     pb_dlclose(libB);
     return 0;

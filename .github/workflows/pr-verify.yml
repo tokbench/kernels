@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TOKBENCH_CLI_TAG: cli-v0.1.7
+  TOKBENCH_CLI_TAG: cli-v0.1.8
 
 jobs:
   path-guard:
@@ -20,30 +20,36 @@ jobs:
     timeout-minutes: 5
     outputs:
       changed_kernels: ${{ steps.diff.outputs.kernels }}
+      changed_ablation_variants: ${{ steps.diff.outputs.ablation_variants }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Enforce kernel-only PR paths
+      - name: Enforce kernel & ablation-variant PR paths
         id: diff
         run: |
           CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
           echo "Changed files:"
           echo "$CHANGED"
           KERNELS=""
+          ABL_VARS=""
           while IFS= read -r f; do
             [ -z "$f" ] && continue
-            if [[ ! "$f" =~ ^problems/(varint_decode|u32_intersect|q4_gemv|utf8_validate|lz4_block_decode)/kernels/(safe|systems)/[a-z0-9_]+\.(c|rs)$ ]]; then
-              echo "::error::Untrusted PR may only add/edit files under problems/<id>/kernels/{safe,systems}/"
+            if [[ "$f" =~ ^problems/(varint_decode|u32_intersect|q4_gemv|utf8_validate|lz4_block_decode)/kernels/(safe|systems)/[a-z0-9_]+\.(c|rs)$ ]]; then
+              KERNELS="$KERNELS $f"
+            elif [[ "$f" =~ ^problems/(varint_decode|u32_intersect|q4_gemv|utf8_validate|lz4_block_decode)/ablations/[a-z0-9_]+/variants/[a-z0-9_]+\.c$ ]]; then
+              ABL_VARS="$ABL_VARS $f"
+            else
+              echo "::error::Untrusted PR may only add/edit files under problems/<id>/kernels/{safe,systems}/ or problems/<id>/ablations/<topic>/variants/*.c (harness.c/ablation_common.h/spec.json require maintainer review): $f"
               exit 1
             fi
-            KERNELS="$KERNELS $f"
           done <<< "$CHANGED"
           echo "kernels=${KERNELS# }" >> "$GITHUB_OUTPUT"
+          echo "ablation_variants=${ABL_VARS# }" >> "$GITHUB_OUTPUT"
 
   v0-v1-verify:
     needs: path-guard
-    if: needs.path-guard.outputs.changed_kernels != ''
+    if: needs.path-guard.outputs.changed_kernels != '' || needs.path-guard.outputs.changed_ablation_variants != ''
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -195,51 +201,98 @@ jobs:
         shell: python
         env:
           CHANGED_KERNELS: ${{ needs.path-guard.outputs.changed_kernels }}
+          CHANGED_ABLATION_VARIANTS: ${{ needs.path-guard.outputs.changed_ablation_variants }}
           MATRIX_OS: ${{ matrix.expected_os }}
           MATRIX_ARCH: ${{ matrix.arch }}
           RUNNER_OS_LABEL: ${{ matrix.os }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          import json, os, pathlib, shutil, subprocess, sys
+          import collections, json, os, pathlib, shutil, subprocess, sys
 
           tokbench = shutil.which("tokbench") or "tokbench"
-          kernels = os.environ["CHANGED_KERNELS"].split()
+          kernels = [k for k in os.environ.get("CHANGED_KERNELS", "").split() if k]
+          abl_variants = [v for v in os.environ.get("CHANGED_ABLATION_VARIANTS", "").split() if v]
           report_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "pr-report"
           report_dir.mkdir(parents=True, exist_ok=True)
 
           hw_proc = subprocess.run([tokbench, "probe"], capture_output=True, text=True)
           hw = json.loads(hw_proc.stdout) if hw_proc.returncode == 0 and hw_proc.stdout.strip() else {}
 
-          proc = subprocess.run(
-              [tokbench, "verify", "--strict-meta", "--skip-incompatible-arch", *kernels],
-              capture_output=True,
-              text=True,
-          )
-          if proc.stderr:
-              print(proc.stderr, end="", flush=True)
-
           items = []
-          if proc.stdout.strip():
-              try:
-                  data = json.loads(proc.stdout)
-                  items = data["results"] if "results" in data else [data]
-              except Exception:
-                  print(proc.stdout, file=sys.stderr)
-
           races = []
-          if proc.returncode == 0:
-              for it in items:
-                  if it.get("ok") and not it.get("skipped"):
-                      tier_dir = "safe" if it.get("tier") == "safe" else "systems"
-                      kpath = f"problems/{it['problem']}/kernels/{tier_dir}/{it['kernel']}"
-                      rproc = subprocess.run([tokbench, "race", kpath], capture_output=True, text=True)
-                      if rproc.returncode == 0 and rproc.stdout.strip():
-                          try:
-                              races.append(json.loads(rproc.stdout))
-                          except Exception:
-                              pass
+          kernels_ok = True
 
+          if kernels:
+              proc = subprocess.run(
+                  [tokbench, "verify", "--strict-meta", "--skip-incompatible-arch", *kernels],
+                  capture_output=True,
+                  text=True,
+              )
+              if proc.stderr:
+                  print(proc.stderr, end="", flush=True)
+              kernels_ok = (proc.returncode == 0)
+              if proc.stdout.strip():
+                  try:
+                      data = json.loads(proc.stdout)
+                      items = data["results"] if "results" in data else [data]
+                  except Exception:
+                      print(proc.stdout, file=sys.stderr)
+              if kernels_ok:
+                  for it in items:
+                      if it.get("ok") and not it.get("skipped"):
+                          tier_dir = "safe" if it.get("tier") == "safe" else "systems"
+                          kpath = f"problems/{it['problem']}/kernels/{tier_dir}/{it['kernel']}"
+                          rproc = subprocess.run([tokbench, "race", kpath], capture_output=True, text=True)
+                          if rproc.returncode == 0 and rproc.stdout.strip():
+                              try:
+                                  races.append(json.loads(rproc.stdout))
+                              except Exception:
+                                  pass
+
+          ablation_results = []
+          ablations_ok = True
+          if abl_variants:
+              groups = collections.defaultdict(list)
+              for vp in abl_variants:
+                  parts = vp.split("/")
+                  if len(parts) == 6 and parts[0] == "problems" and parts[2] == "ablations" and parts[4] == "variants":
+                      groups[(parts[1], parts[3])].append(parts[5])
+                  else:
+                      ablations_ok = False
+                      ablation_results.append({
+                          "problem": "?", "ablation": "?", "variant": vp, "file": vp,
+                          "ok": False, "skipped": False, "stage": "path_guard",
+                          "warnings": [], "errors": [f"Unexpected ablation variant path: {vp}"],
+                      })
+              for (prob, abl), files in sorted(groups.items()):
+                  aproc = subprocess.run(
+                      [tokbench, "ablation", "verify", "--skip-incompatible-arch", prob, abl, "--only", ",".join(files)],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if aproc.stderr:
+                      print(aproc.stderr, end="", flush=True)
+                  if aproc.returncode != 0:
+                      ablations_ok = False
+                  if aproc.stdout.strip():
+                      try:
+                          adata = json.loads(aproc.stdout)
+                          for r in adata.get("results", []):
+                              r["problem"] = prob
+                              r["ablation"] = abl
+                              ablation_results.append(r)
+                      except Exception:
+                          ablations_ok = False
+                          print(aproc.stdout, file=sys.stderr)
+                  elif aproc.returncode != 0:
+                      ablation_results.append({
+                          "problem": prob, "ablation": abl, "variant": ",".join(files), "file": ",".join(files),
+                          "ok": False, "skipped": False, "stage": "ablation_verify",
+                          "warnings": [], "errors": [(aproc.stderr or "ablation verify failed").strip()],
+                      })
+
+          overall_ok = kernels_ok and ablations_ok
           report = {
               "pr_number": int(os.environ["PR_NUMBER"]),
               "head_sha": os.environ["HEAD_SHA"],
@@ -248,9 +301,10 @@ jobs:
               "arch": os.environ["MATRIX_ARCH"],
               "cpu_model": hw.get("cpu_model", ""),
               "sku_id": hw.get("sku_id", ""),
-              "ok": proc.returncode == 0,
+              "ok": overall_ok,
               "results": items,
               "races": races,
+              "ablation_results": ablation_results,
           }
           out_name = f"report-{os.environ['MATRIX_OS']}-{os.environ['MATRIX_ARCH']}.json"
           (report_dir / out_name).write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -260,7 +314,12 @@ jobs:
               print(f"[{tag}] {r.get('problem','?'):16s} | {r.get('tier','?'):8s} | {r.get('kernel','?')}")
               if not r.get("ok"):
                   print(json.dumps(r, indent=2), file=sys.stderr)
-          sys.exit(proc.returncode)
+          for r in ablation_results:
+              tag = "SKIP" if r.get("skipped") else ("PASS" if r.get("ok") else "FAIL")
+              print(f"[ABL {tag}] {r.get('problem','?')}/{r.get('ablation','?')} | {r.get('file','?')}")
+              if not r.get("ok"):
+                  print(json.dumps(r, indent=2), file=sys.stderr)
+          sys.exit(0 if overall_ok else 1)
 
       - name: Upload PR Verification Report Artifact
         if: always()

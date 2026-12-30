@@ -86,7 +86,7 @@ tokbench check-pr
 ```
 
 ### Automated PR & Leaderboard Pipeline
-1. **PR Verification (`pr-verify.yml`, zero secrets)**: Enforces kernel-only paths (`problems/<id>/kernels/{safe,systems}/`), runs `tokbench verify --strict-meta` + `tokbench race` across **macOS ARM64 (`xcode-27`), Linux x86_64, Linux ARM64, and Windows x86_64**, and uploads JSON report artifacts.
+1. **PR Verification (`pr-verify.yml`, zero secrets)**: Enforces allowed PR paths (`problems/<id>/kernels/{safe,systems}/*.{c,rs}` and `problems/<id>/ablations/<topic>/variants/*.c`), runs `tokbench verify --strict-meta` + `tokbench race` (and `tokbench ablation verify` for ablation variants) across **macOS ARM64 (`xcode-27`), Linux x86_64, Linux ARM64, and Windows x86_64**, and uploads JSON report artifacts.
 2. **PR Scorecard Bot (`pr-comment.yml`)**: Runs via `workflow_run` without checking out untrusted PR code; posts/updates a single sticky scorecard comment with per-platform pass/fail status, ABABAB race results, and a merge-time leaderboard sync preview.
 3. **Merge Sync (`update-board.yml`)**: On merge to `main`, links the record to the PR author's verified GitHub profile (avatar + `@handle`), validates and applies `<!-- tokbench-result ... -->` to [`records.json`](./records.json), regenerates [`dist/tokbench_*.h`](./dist), comments on the PR, and triggers on-demand cache revalidation for [tokbench.app](https://tokbench.app).
 
@@ -145,7 +145,7 @@ records.json          Canonical per-chip record board (synced to the web UI)
 ```
 
 ### Research Ablations (`problems/<id>/ablations/`)
-Controlled, non-gating micro-experiments managed via `tokbench ablation` (`list`, `show`, `new`, `verify`, `run`) that preserve competing sub-problem strategies (both winners and rejected dead ends) under a bit-exact V0-audited C11 contract. Follow-up agents and engineers can inspect per-SKU bottleneck ceilings (`spec.json`, `README.md`) or re-run existing variants on new CPUs to detect paradigm flips before building full kernels. See [`problems/u32_intersect/ablations/balanced_simd/`](./problems/u32_intersect/ablations/balanced_simd/README.md) for the pilot ablation.
+Controlled, non-gating micro-experiments managed via `tokbench ablation` (`list`, `show`, `init`, `new`, `verify`, `run`) that preserve competing sub-problem strategies (both winners and rejected dead ends) under a bit-exact V0-audited C11 + bidirectional guard-page contract. Contributors and AI agents can submit new `variants/*.c` directly via PR (`tokbench check-pr` + `pr-verify.yml`), inspect structured per-SKU bottleneck notes via `tokbench ablation show`, or re-run existing variants on new CPUs to detect paradigm flips before building full kernels. See [`problems/u32_intersect/ablations/balanced_simd/`](./problems/u32_intersect/ablations/balanced_simd/README.md) for the pilot ablation.
 
 ## License
 

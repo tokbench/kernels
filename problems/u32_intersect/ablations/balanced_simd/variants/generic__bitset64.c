@@ -6,6 +6,7 @@ PB_EXPORT size_t pb_u32_ablation(
     const uint32_t *b, size_t m,
     uint32_t *out
 ) {
+    const size_t cap = (n < m) ? n : m;
     size_t i = 0, j = 0, k = 0;
     while (i < n && j < m) {
         uint32_t ba = a[i] >> 6;
@@ -25,8 +26,9 @@ PB_EXPORT size_t pb_u32_ablation(
         } while (i < n && (a[i] >> 6) == ba);
         do {
             uint32_t v = b[j];
-            out[k] = v;
-            k += (size_t)((mask >> (v & 63u)) & 1ULL);
+            size_t hit = (size_t)((mask >> (v & 63u)) & 1ULL);
+            if (k < cap) out[k] = v;
+            k += hit;
             j++;
         } while (j < m && (b[j] >> 6) == ba);
     }

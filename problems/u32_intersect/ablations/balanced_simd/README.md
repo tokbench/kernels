@@ -11,28 +11,28 @@ Balanced intersections (`dense` + `sparse`) account for ~84% of `u32_intersect` 
 3. **Prefix-bucket lane width**: full 32-bit (`4u32`, no bucketing) vs 16-bit 64K buckets (`4u16_addp`) vs 8-bit 256-value buckets (`4u8`).
 4. **SIMD→GPR crossing**: scalar `ldr w` (`4u16_addp`) vs NEON `umov` (`4u16_umov`) on the exact same counted inner loop.
 
-Every variant is pure stateless C11 (V0 symbol-audit clean) and verified bit-exact against `pb_u32_intersect_ref` on corner cases (`empty`, `UINT32_MAX`, 256/64K straddles, 0%/100% overlap, `0x5A`-poisoned output) plus all three benchmark regimes.
+Every variant is pure stateless C11 (V0 symbol-audit clean) and verified bit-exact against `pb_u32_intersect_ref` using bidirectional hardware guard pages (`pb_alloc_guarded_ex`, catching both under-reads/writes and over-reads/writes on POSIX and Windows) on corner cases (`empty`, `UINT32_MAX`, odd tail lengths, 256/64K straddles, 0%/100% overlap, `0x5A`-poisoned output) plus all three benchmark regimes.
 
 ## Run on Your CPU
 
-Use the `tokbench ablation` CLI (handles V0 static/symbol audit, ASan/UBSan verification, and interleaved timing across macOS/Linux/Windows):
+Use the `tokbench ablation` CLI (handles V0 static/symbol audit, bidirectional guard-page + ASan/UBSan verification, and interleaved timing across macOS/Linux/Windows):
 
 ```bash
-# Inspect recorded SKU results & hypotheses
+# Inspect recorded SKU results, structured variant_notes/guidance, and this README
 tokbench ablation show u32_intersect balanced_simd
 
-# Verify all host-compatible variants (V0 + ASan/UBSan + bit-exact corners/regimes)
+# Verify all host-compatible variants (V0 + Guard-Page + ASan/UBSan)
 tokbench ablation verify u32_intersect balanced_simd --skip-incompatible-arch
 
-# Run all host-compatible variants on your CPU (pass --record to upsert into spec.json)
-tokbench ablation run u32_intersect balanced_simd
+# Run all host-compatible variants on your CPU (--record requires full host run, not --only)
+tokbench ablation run u32_intersect balanced_simd --record
 tokbench ablation run u32_intersect balanced_simd --only scalar,4u16_addp,4u32
 
-# Scaffold a new pure-C11 variant to test a hypothesis
+# Scaffold a new pure-C11 variant and validate via tokbench check-pr before opening a PR
 tokbench ablation new u32_intersect balanced_simd my_idea --from 4u16_addp --hypothesis "..."
 ```
 
-*(Zero-CLI fallback: `python3 problems/u32_intersect/ablations/balanced_simd/run.py`.)*
+*(Zero-CLI fallback: `python3 problems/u32_intersect/ablations/balanced_simd/run.py`. Multi-SKU measured runs and structured `variant_notes` are stored canonically in `spec.json`.)*
 
 ## Measured Results: Apple M3 Pro (`apple_m3_pro_6p6e_arm64`, 24 interleaved rounds, N = 131,072)
 

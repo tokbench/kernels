@@ -138,32 +138,63 @@ jobs:
               )
 
               badge = "PASS" if conclusion == "success" else conclusion.upper()
+              has_kernels = any(rep.get("results") for rep in reports)
+              has_ablations = any(rep.get("ablation_results") for rep in reports)
               lines = [
                   "<!-- tokbench-pr-report -->",
                   f"### TokBench Automated PR Scorecard (`{badge}` · commit `{head_sha}`)",
-                  "",
-                  "#### 1. Cross-Platform V0 / V1 Verification",
-                  "| Runner | Arch | Kernel | Problem | Tier | Status | Details |",
-                  "|---|---|---|---|---|---|---|",
               ]
 
-              for rep in sorted(reports, key=lambda r: (r.get("os", ""), r.get("arch", ""))):
-                  runner = f"`{rep.get('os', '?')}/{rep.get('arch', '?')}`"
-                  arch = rep.get("arch", "?")
-                  for r in rep.get("results", []):
-                      if r.get("skipped"):
-                          st = "SKIP (arch)"
-                          det = "; ".join(r.get("warnings", []))[:90] or "incompatible arch"
-                      elif r.get("ok"):
-                          st = "**PASS**"
-                          det = str(r.get("v1") or "V0 Guard-Page OK")[:90]
-                      else:
-                          st = "**FAIL**"
-                          errs = r.get("errors") or []
-                          det = f"`{r.get('stage', '?')}`: " + (errs[0].splitlines()[0][:80] if errs else "failed")
-                      lines.append(
-                          f"| {runner} | `{arch}` | `{r.get('kernel', '?')}` | `{r.get('problem', '?')}` | `{r.get('tier', '?')}` | {st} | {det} |"
-                      )
+              if has_kernels or not has_ablations:
+                  lines.extend([
+                      "",
+                      "#### 1. Cross-Platform V0 / V1 Verification",
+                      "| Runner | Arch | Kernel | Problem | Tier | Status | Details |",
+                      "|---|---|---|---|---|---|---|",
+                  ])
+                  for rep in sorted(reports, key=lambda r: (r.get("os", ""), r.get("arch", ""))):
+                      runner = f"`{rep.get('os', '?')}/{rep.get('arch', '?')}`"
+                      arch = rep.get("arch", "?")
+                      for r in rep.get("results", []):
+                          if r.get("skipped"):
+                              st = "SKIP (arch)"
+                              det = "; ".join(r.get("warnings", []))[:90] or "incompatible arch"
+                          elif r.get("ok"):
+                              st = "**PASS**"
+                              det = str(r.get("v1") or "V0 Guard-Page OK")[:90]
+                          else:
+                              st = "**FAIL**"
+                              errs = r.get("errors") or []
+                              det = f"`{r.get('stage', '?')}`: " + (errs[0].splitlines()[0][:80] if errs else "failed")
+                          lines.append(
+                              f"| {runner} | `{arch}` | `{r.get('kernel', '?')}` | `{r.get('problem', '?')}` | `{r.get('tier', '?')}` | {st} | {det} |"
+                          )
+
+              if has_ablations:
+                  lines.extend([
+                      "",
+                      "#### Ablation Variant Verification (V0 + Guard-Page)",
+                      "| Runner | Arch | Ablation | Variant File | Status | Details |",
+                      "|---|---|---|---|---|---|",
+                  ])
+                  for rep in sorted(reports, key=lambda r: (r.get("os", ""), r.get("arch", ""))):
+                      runner = f"`{rep.get('os', '?')}/{rep.get('arch', '?')}`"
+                      arch = rep.get("arch", "?")
+                      for r in rep.get("ablation_results", []):
+                          if r.get("skipped"):
+                              st = "SKIP (arch)"
+                              det = "; ".join(r.get("warnings", []))[:90] or "incompatible arch"
+                          elif r.get("ok"):
+                              st = "**PASS**"
+                              det = "V0 + Guard-Page Bit-Exact OK"
+                          else:
+                              st = "**FAIL**"
+                              errs = r.get("errors") or []
+                              det = f"`{r.get('stage', '?')}`: " + (errs[0].splitlines()[0][:80] if errs else "failed")
+                          abl_id = f"`{r.get('problem', '?')}/{r.get('ablation', '?')}`"
+                          lines.append(
+                              f"| {runner} | `{arch}` | {abl_id} | `{r.get('file', '?')}` | {st} | {det} |"
+                          )
 
               race_rows = []
               for rep in sorted(reports, key=lambda r: (r.get("os", ""), r.get("arch", ""))):
@@ -205,6 +236,10 @@ jobs:
                       lines.append(
                           f"  - **{u['chip']}** / `{u['problem']}` → **`{ms_str}`** (`{u['kernel']}`, {prev_str})"
                       )
+              elif not has_kernels and has_ablations:
+                  lines.append(
+                      "- **Status:** Research ablation variant PR (non-gating; does not modify `records.json`). After merge, run `tokbench ablation run <problem> <ablation> --record` to record multi-CPU timings in `spec.json`."
+                  )
               elif not preview.get("has_result_block"):
                   lines.append(
                       f"- **Status:** Missing `<!-- tokbench-result ... -->` block. Run `tokbench check-pr` on your target CPU and paste `pr_result_block` into the PR description so {contrib_md}'s GitHub profile claims the record automatically on merge."

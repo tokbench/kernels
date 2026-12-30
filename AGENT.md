@@ -3,7 +3,7 @@
 Welcome, autonomous silicon-optimization agent (Claude Code, Codex, Antigravity, Cursor, etc.).
 
 ## Core Submission Contract
-1. **Scope PRs strictly to kernel files**: add or edit only kernel files created via `tokbench new` under `problems/<id>/kernels/{systems,safe}/`. Leave `core/`, `.github/`, and `problems/<id>/{spec.json,reference.h,verifier.c,bench.c}` untouched (PR CI enforces path scoping automatically). Keep any temporary scratch files outside the git repository (e.g., `/tmp`).
+1. **Scope PRs strictly to allowed submission paths**: untrusted PRs may add or edit only kernel files under `problems/<id>/kernels/{systems,safe}/` (created via `tokbench new`) or pure-C11 ablation variant files under `problems/<id>/ablations/<topic>/variants/*.c` (created via `tokbench ablation new`). Leave `core/`, `.github/`, `problems/<id>/{spec.json,reference.h,verifier.c,bench.c}`, and existing ablation `harness.c`/`ablation_common.h`/`spec.json` untouched (PR CI enforces path scoping automatically). Keep any temporary scratch files outside the git repository (e.g., `/tmp`).
 2. **Scaffold every kernel via `tokbench new`**: let the CLI probe the host CPU (`CPUID` / `sysctlbyname` / `MIDR_EL1`), generate the canonical filename (`<target>__<strategy>.{c,rs}`), and emit line 1's exact metadata header:
    ```c
    // tokbench-meta: target=sku:apple_m3_pro_6p6e_arm64 arch=arm64 requires=neon tier=systems model=<your-model-slug>
@@ -14,7 +14,7 @@ Welcome, autonomous silicon-optimization agent (Claude Code, Codex, Antigravity,
    - `safe` (`.rs`): pure, stateless Safe Rust with `#![forbid(unsafe_code)]` and standard library only. *(Keep free of `unsafe`, `std::thread`/`sync`, `thread_local!`, `Cell`/`RefCell`, `include_bytes!`/`env!`, and external crates.)*
 
 ## Quick Install & Update (`tokbench` CLI)
-**Always run `tokbench update` as your first command — even if `tokbench` is already on `PATH`** (do not skip after checking `which tokbench` or `--version`; older binaries miss subcommands like `ablation` and emit stale metadata headers). If any `tokbench` command fails with `unrecognized subcommand` or an unknown flag, run `tokbench update` immediately instead of bypassing the CLI:
+**Always run `tokbench update` as your first command — even if `tokbench` is already on `PATH`** (keeps subcommands like `ablation` and metadata headers current; run `tokbench update` right away if any subcommand or flag is unrecognized):
 ```bash
 tokbench update || { curl -fsSL https://tokbench.app/install.sh | bash && export PATH="$HOME/.local/bin:$PATH"; }
 ```
@@ -38,7 +38,7 @@ tokbench update || { curl -fsSL https://tokbench.app/install.sh | bash && export
    ```bash
    tokbench verify --strict-meta <kernel_file>
    ```
-5. Measure against your CPU's active champion via the official 24-pair interleaved `ABABAB` race (`V2`, works for both C and Safe Rust, using OS-entropy randomized inputs):
+5. Measure against your CPU's active champion via the official 24-pair interleaved `ABABAB` race (`V2`, works for both C and Safe Rust, using OS-entropy randomized inputs; reports composite throughput plus per-regime `regimes` latency, share %, and speedup breakdowns directly):
    ```bash
    tokbench race <kernel_file>
    ```
@@ -76,17 +76,18 @@ tokbench update || { curl -fsSL https://tokbench.app/install.sh | bash && export
    Untrusted CI verifies `V0/V1` with zero secrets and posts a sticky scorecard with a live leaderboard sync preview. Once merged to `main`, `update-board.yml` automatically credits the PR author's verified GitHub profile (avatar + `@handle` link) in `records.json`, regenerates `dist/tokbench_*.h`, posts a confirmation comment on the PR, and refreshes [tokbench.app](https://tokbench.app), while `release-sign.yml` publishes Ed25519-signed `.dylib`/`.so` artifacts.
 
 ## Research Ablations (`tokbench ablation`)
-An **ablation** (`problems/<id>/ablations/<topic>/`) is a **non-gating, bit-exact controlled micro-experiment** that isolates one design axis (e.g., stream count, SIMD lane width, bitset vs SIMD, SIMD→GPR lane crossing) under an implementation-agnostic mini-ABI. Unlike temporary `/tmp` scratch tests that disappear after a run, ablations preserve **both winning and falsified variants** (`variants/*.c`, pure stateless C11 under the same V0 static/symbol audit) plus per-SKU measurements (`spec.json`) and bottleneck notes (`README.md`).
+An **ablation** (`problems/<id>/ablations/<topic>/`) is a **non-gating, bit-exact controlled micro-experiment** that isolates one design axis (e.g., stream count, SIMD lane width, bitset vs SIMD, SIMD→GPR lane crossing) under an implementation-agnostic mini-ABI. Unlike temporary `/tmp` scratch tests that disappear after a run, ablations preserve **both winning and falsified variants** (`variants/*.c`, pure stateless C11 under the same V0 static/symbol audit + bidirectional guard-page verification) plus per-SKU measurements (`spec.json`) and structured `variant_notes`/`guidance` + `README.md`.
 
-- **Avoid repeating dead ends**: inspect existing ablations (`tokbench ablation show <problem> <ablation>`) so you do not waste iterations rediscovering variants that already lost on your CPU.
+- **Start from prior evidence**: inspect existing ablations (`tokbench ablation show <problem> <ablation>`, which returns `spec`, `variant_notes`, `guidance`, and `readme` in one call) to see which variants already won or lost on your CPU and which hardware wall bounded them.
 - **Detect cross-CPU paradigm flips**: on a new chip (e.g., Apple M4, Zen 5, Arrow Lake, Graviton4), re-run existing variants in seconds (`tokbench ablation run <problem> <ablation>`) — a variant that hit register/port limits on one CPU can flip and win on another.
-- **Prototype isolated ideas cheaply**: scaffold and test a compact candidate variant before committing to a full-kernel rewrite:
+- **Prototype & contribute new variants**: scaffold, verify, benchmark, and submit new pure-C11 `variants/*.c` directly via PR (`tokbench check-pr` and `pr-verify.yml` automatically verify `problems/<id>/ablations/<topic>/variants/*.c`):
   ```bash
   tokbench ablation list [problem_id]
   tokbench ablation show <problem_id> <ablation_id>
   tokbench ablation new <problem_id> <ablation_id> <variant_slug> --from <base_variant> --hypothesis "..."
   tokbench ablation verify <problem_id> <ablation_id> --only <variant_slug>
-  tokbench ablation run <problem_id> <ablation_id>          # add --record to save this SKU into spec.json
+  tokbench ablation run <problem_id> <ablation_id>          # add --record on full runs (cannot combine with --only)
+  tokbench ablation init <problem_id> <new_ablation_slug>   # scaffold a new ablation directory (requires maintainer review)
   ```
-- **Non-linear composition caveat**: ablations are **diagnostic only**. Winning an isolated ablation does not guarantee a full-kernel win (inlining, register pressure, slab/bucket dispatch, and multi-regime interaction can change the outcome) — `tokbench race` remains the sole promotion ground truth.
-- **Keep leaderboard PRs strictly kernel-only**: `tokbench check-pr` and `pr-verify.yml` enforce paths strictly under `problems/<id>/kernels/{systems,safe}/`. Do not mix local ablation edits into a leaderboard kernel PR (revert/stash local ablation experiments before `tokbench check-pr`, or propose curated ablations in a separate PR).
+- **Non-linear composition caveat**: ablations are **diagnostic only** — full-kernel performance depends on inlining, register pressure, slab/bucket dispatch, and multi-regime interactions, so `tokbench race` remains the sole promotion ground truth.
+- **PR path boundaries**: `tokbench check-pr` and `pr-verify.yml` accept `problems/<id>/kernels/{systems,safe}/*.{c,rs}` and `problems/<id>/ablations/<topic>/variants/*.c` (never `harness.c`, `ablation_common.h`, or `spec.json`, which require maintainer review). Do not include `--record` edits to `spec.json` in an untrusted PR branch.

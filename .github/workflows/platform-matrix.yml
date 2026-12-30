@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TOKBENCH_CLI_TAG: cli-v0.1.7
+  TOKBENCH_CLI_TAG: cli-v0.1.8
 
 jobs:
   verify-matrix:
@@ -226,6 +226,41 @@ jobs:
               f"Summary: total={data['total']} passed={data['passed']} skipped={data['skipped']} failed={data['failed']} (host={data['host_arch']} / {data['host_sku']})",
               flush=True,
           )
+
+      - name: Verify all research ablations via tokbench CLI (V0 + Guard-Page + arch-compatible execution)
+        shell: python
+        run: |
+          import json, shutil, subprocess, sys
+
+          tokbench = shutil.which("tokbench") or "tokbench"
+          lproc = subprocess.run([tokbench, "ablation", "list"], capture_output=True, text=True, check=True)
+          ablations = json.loads(lproc.stdout).get("ablations", [])
+          if not ablations:
+              print("No ablations registered; skipping.")
+              sys.exit(0)
+
+          failed = 0
+          for abl in ablations:
+              prob = abl["problem"]
+              name = abl["ablation"]
+              proc = subprocess.run(
+                  [tokbench, "ablation", "verify", "--skip-incompatible-arch", prob, name],
+                  capture_output=True,
+                  text=True,
+              )
+              if proc.stderr:
+                  print(proc.stderr, end="", flush=True)
+              if proc.returncode != 0:
+                  failed += 1
+                  print(proc.stdout, file=sys.stderr, flush=True)
+                  continue
+              res = json.loads(proc.stdout)
+              print(
+                  f"[ABLATION PASS] {prob}/{name}: total={res['total']} passed={res['passed']} skipped={res['skipped']} failed={res['failed']} (host={res['host_arch']})",
+                  flush=True,
+              )
+          if failed:
+              sys.exit(1)
 
       - name: Verify amalgamated single-header runtime CPU dispatch (portable build without -mavx2)
         shell: python

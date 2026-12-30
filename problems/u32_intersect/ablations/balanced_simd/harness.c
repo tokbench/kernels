@@ -78,20 +78,34 @@ static void gen_sorted_step(pb_rng_t *rng, uint32_t *arr, size_t n, uint32_t max
     }
 }
 
-static int verify_case(
+static int verify_case_guarded(
     const variant_t *v, const char *label,
     const uint32_t *a, size_t n,
     const uint32_t *b, size_t m,
-    uint32_t *out, uint32_t *ref
+    uint32_t *ref
 ) {
     size_t cap = (n < m) ? n : m;
-    if (cap > 0) memset(out, 0x5A, cap * sizeof(uint32_t));
     size_t rk = pb_u32_intersect_ref(a, n, b, m, ref);
-    size_t gk = v->fn(a, n, b, m, out);
-    if (gk != rk || (rk > 0 && memcmp(out, ref, rk * sizeof(uint32_t)) != 0)) {
-        fprintf(stderr, "VERIFY FAIL [%s] on [%s]: got_k=%zu ref_k=%zu (n=%zu, m=%zu)\n",
-                v->name, label, gk, rk, n, m);
-        return 0;
+    for (int gf = 0; gf <= 1; gf++) {
+        pb_guarded_buf_t ga   = pb_alloc_guarded_ex(n * sizeof(uint32_t), 4, gf);
+        pb_guarded_buf_t gb   = pb_alloc_guarded_ex(m * sizeof(uint32_t), 4, gf);
+        pb_guarded_buf_t gout = pb_alloc_guarded_ex(cap * sizeof(uint32_t), 4, gf);
+        if (n > 0)   memcpy(ga.ptr, a, n * sizeof(uint32_t));
+        if (m > 0)   memcpy(gb.ptr, b, m * sizeof(uint32_t));
+        if (cap > 0) memset(gout.ptr, 0x5A, cap * sizeof(uint32_t));
+
+        size_t gk = v->fn((const uint32_t *)ga.ptr, n, (const uint32_t *)gb.ptr, m, (uint32_t *)gout.ptr);
+        int ok = (gk == rk) && (rk == 0 || memcmp(gout.ptr, ref, rk * sizeof(uint32_t)) == 0);
+
+        pb_free_guarded(&gout);
+        pb_free_guarded(&gb);
+        pb_free_guarded(&ga);
+
+        if (!ok) {
+            fprintf(stderr, "VERIFY FAIL [%s] on [%s] (guard_front=%d): got_k=%zu ref_k=%zu (n=%zu, m=%zu)\n",
+                    v->name, label, gf, gk, rk, n, m);
+            return 0;
+        }
     }
     return 1;
 }
@@ -100,24 +114,28 @@ static int verify_corners(const variant_t *v) {
     uint32_t dummy[1] = {7u};
     uint32_t ca[] = {0u, 1u, 255u, 256u, 65535u, 65536u, 0x7FFFFFFFu, 0x80000000u, UINT32_MAX - 1u, UINT32_MAX};
     uint32_t cb[] = {0u, 255u, 256u, 65536u, 0x80000000u, UINT32_MAX};
-    uint32_t out[4096], ref[4096];
+    uint32_t ref[4096];
 
-    if (!verify_case(v, "empty_both", dummy, 0, dummy, 0, out, ref)) return 0;
-    if (!verify_case(v, "empty_a", dummy, 0, cb, 6, out, ref)) return 0;
-    if (!verify_case(v, "empty_b", ca, 10, dummy, 0, out, ref)) return 0;
-    if (!verify_case(v, "single_match", dummy, 1, dummy, 1, out, ref)) return 0;
-    if (!verify_case(v, "corners_u32max", ca, 10, cb, 6, out, ref)) return 0;
-    if (!verify_case(v, "corners_identical", ca, 10, ca, 10, out, ref)) return 0;
+    if (!verify_case_guarded(v, "empty_both", dummy, 0, dummy, 0, ref)) return 0;
+    if (!verify_case_guarded(v, "empty_a", dummy, 0, cb, 6, ref)) return 0;
+    if (!verify_case_guarded(v, "empty_b", ca, 10, dummy, 0, ref)) return 0;
+    if (!verify_case_guarded(v, "single_match", dummy, 1, dummy, 1, ref)) return 0;
+    if (!verify_case_guarded(v, "corners_u32max", ca, 10, cb, 6, ref)) return 0;
+    if (!verify_case_guarded(v, "corners_identical", ca, 10, ca, 10, ref)) return 0;
+    if (!verify_case_guarded(v, "odd_tail_3x5", ca, 3, cb, 5, ref)) return 0;
+    if (!verify_case_guarded(v, "odd_tail_7x3", ca, 7, cb, 3, ref)) return 0;
 
-    /* 4096-elem straddle across 256, 65536, and 0x80000000 boundaries + 100% & 0% overlap */
+    /* Non-SIMD-multiple lengths + 4096-elem straddle across 256, 65536, and 0x80000000 */
     uint32_t a[4096], b[4096];
     for (size_t i = 0; i < 4096; i++) {
         a[i] = 63000u + (uint32_t)(i * 2u);
         b[i] = 63000u + (uint32_t)(i * 2u);
     }
-    if (!verify_case(v, "identical_4096_64k_straddle", a, 4096, b, 4096, out, ref)) return 0;
+    if (!verify_case_guarded(v, "odd_tail_17x13", a, 17, b, 13, ref)) return 0;
+    if (!verify_case_guarded(v, "odd_tail_63x65", a, 63, b, 65, ref)) return 0;
+    if (!verify_case_guarded(v, "identical_4096_64k_straddle", a, 4096, b, 4096, ref)) return 0;
     for (size_t i = 0; i < 4096; i++) b[i] = a[i] + 1u;
-    if (!verify_case(v, "disjoint_4096", a, 4096, b, 4096, out, ref)) return 0;
+    if (!verify_case_guarded(v, "disjoint_4096", a, 4096, b, 4096, ref)) return 0;
 
     for (size_t i = 0; i < 2048; i++) {
         a[i] = UINT32_MAX - 8192u + (uint32_t)(i * 4u);
@@ -125,7 +143,7 @@ static int verify_corners(const variant_t *v) {
     }
     a[2047] = UINT32_MAX;
     b[2047] = UINT32_MAX;
-    if (!verify_case(v, "u32max_2048", a, 2048, b, 2048, out, ref)) return 0;
+    if (!verify_case_guarded(v, "u32max_2048", a, 2048, b, 2048, ref)) return 0;
     return 1;
 }
 
@@ -201,15 +219,11 @@ int main(int argc, char **argv) {
         regs[r].ref_k = pb_u32_intersect_ref(regs[r].a, regs[r].n, regs[r].b, regs[r].m, regs[r].ref);
     }
 
-    /* 1. Strict bit-exact verification across corners + all regimes */
+    /* 1. Strict bidirectional guard-page bit-exact verification across corners + all regimes */
     for (int v = 0; v < nvar; v++) {
         if (!verify_corners(&vars[v])) return 1;
         for (int r = 0; r < NUM_REGIMES; r++) {
-            memset(out, 0x5A, regs[r].n * sizeof(uint32_t));
-            size_t gk = vars[v].fn(regs[r].a, regs[r].n, regs[r].b, regs[r].m, out);
-            if (gk != regs[r].ref_k || (gk > 0 && memcmp(out, regs[r].ref, gk * sizeof(uint32_t)) != 0)) {
-                fprintf(stderr, "VERIFY FAIL [%s] on regime [%s]: got_k=%zu ref_k=%zu\n",
-                        vars[v].name, regs[r].name, gk, regs[r].ref_k);
+            if (!verify_case_guarded(&vars[v], regs[r].name, regs[r].a, regs[r].n, regs[r].b, regs[r].m, regs[r].ref)) {
                 return 1;
             }
         }
