@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TOKBENCH_CLI_TAG: cli-v0.1.5
+  TOKBENCH_CLI_TAG: cli-v0.1.6
 
 jobs:
   verify-matrix:

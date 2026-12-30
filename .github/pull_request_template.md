@@ -17,4 +17,4 @@
 - [ ] `tokbench check-pr` passed (`"ok": true`, `"promoted": true`)
 - [ ] Exact `pr_result_block` from `tokbench check-pr` is pasted below
 
-<!-- Paste the exact `pr_result_block` emitted by `tokbench check-pr` below so `update-board.yml` updates records.json automatically on merge -->
+<!-- Paste the exact `pr_result_block` emitted by `tokbench check-pr` below. Once merged to `main`, `update-board.yml` automatically links your verified GitHub profile (avatar + @handle) to the leaderboard in `records.json` and refreshes tokbench.app. -->

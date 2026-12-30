@@ -15,7 +15,15 @@ jobs:
     if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Download JSON report artifacts & post sticky PR comment (zero PR code checkout)
+      - name: Checkout trusted main scripts & records.json (zero PR code checkout)
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          sparse-checkout: |
+            records.json
+            scripts/update_records.py
+
+      - name: Download JSON report artifacts & post sticky PR comment
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
@@ -24,12 +32,39 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           python3 - <<'PY'
-          import json, os, pathlib, re, subprocess, sys, tempfile
+          import json, os, pathlib, subprocess, sys, tempfile
 
           repo = os.environ["REPO"]
           run_id = os.environ["RUN_ID"]
           run_url = os.environ["RUN_URL"]
           conclusion = os.environ["RUN_CONCLUSION"]
+
+          def gh_json(endpoint: str):
+              proc = subprocess.run(["gh", "api", endpoint], capture_output=True, text=True)
+              if proc.returncode != 0:
+                  return None
+              try:
+                  return json.loads(proc.stdout)
+              except Exception:
+                  return None
+
+          def gh_paginated_list(endpoint: str) -> list:
+              proc = subprocess.run(
+                  ["gh", "api", "--paginate", "--slurp", endpoint],
+                  capture_output=True,
+                  text=True,
+              )
+              if proc.returncode != 0:
+                  return []
+              try:
+                  pages = json.loads(proc.stdout)
+              except Exception:
+                  return []
+              items = []
+              for page in pages:
+                  if isinstance(page, list):
+                      items.extend(page)
+              return items
 
           with tempfile.TemporaryDirectory(prefix="tb_bot_") as tmp:
               t = pathlib.Path(tmp)
@@ -59,15 +94,48 @@ jobs:
                   print("Invalid pr_number in report; aborting.")
                   sys.exit(0)
 
-              # Fetch PR body to check whether a valid <!-- tokbench-result --> block is attached
-              pr_info_raw = subprocess.run(
-                  ["gh", "api", f"repos/{repo}/pulls/{pr_num}"],
-                  capture_output=True,
-                  text=True,
-                  check=True,
-              ).stdout
-              pr_body = (json.loads(pr_info_raw).get("body") or "")
-              has_result_block = bool(re.search(r"<!--\s*tokbench-result\s*\{.*?\}\s*-->", pr_body, re.S))
+              # Fetch trusted PR metadata & run update_records.py --preview for exact merge preview
+              pr_info = gh_json(f"repos/{repo}/pulls/{pr_num}") or {}
+              user = pr_info.get("user") if isinstance(pr_info.get("user"), dict) else {}
+              login = str(user.get("login") or "").strip()
+              pr_files = [
+                  f["filename"]
+                  for f in gh_paginated_list(f"repos/{repo}/pulls/{pr_num}/files?per_page=100")
+                  if isinstance(f, dict) and isinstance(f.get("filename"), str)
+              ]
+              pr_meta = {
+                  "number": pr_num,
+                  "html_url": pr_info.get("html_url"),
+                  "body": pr_info.get("body") or "",
+                  "author": {
+                      "login": login,
+                      "id": user.get("id"),
+                      "avatar_url": user.get("avatar_url") or "",
+                      "html_url": user.get("html_url") or "",
+                      "type": user.get("type") or "User",
+                  },
+                  "files": pr_files,
+              }
+              meta_file = t / "pr_meta.json"
+              preview_file = t / "board_preview.json"
+              meta_file.write_text(json.dumps(pr_meta, indent=2), encoding="utf-8")
+              subprocess.run(
+                  [
+                      sys.executable,
+                      "scripts/update_records.py",
+                      "--pr-meta",
+                      str(meta_file),
+                      "--preview",
+                      "--summary-json",
+                      str(preview_file),
+                  ],
+                  check=False,
+              )
+              preview = (
+                  json.loads(preview_file.read_text(encoding="utf-8"))
+                  if preview_file.is_file()
+                  else {}
+              )
 
               badge = "PASS" if conclusion == "success" else conclusion.upper()
               lines = [
@@ -120,14 +188,35 @@ jobs:
                       *race_rows,
                   ])
 
-              lines.extend([
-                  "",
-                  f"- **Leaderboard Sync Block (`<!-- tokbench-result ... -->`)**: "
-                  + ("Detected in PR description (will sync to `records.json` on merge)."
-                     if has_result_block
-                     else "Not found in PR description. Run `tokbench check-pr` on your target CPU and paste `pr_result_block` into the PR body to claim a leaderboard record on merge."),
-                  f"- **CI Run**: [View full logs]({run_url})",
-              ])
+              lines.extend(["", "#### 3. Leaderboard Sync Preview (on merge)"])
+              contrib = preview.get("contributor") or {}
+              c_login = contrib.get("login") or login
+              contrib_md = f"[@{c_login}](https://github.com/{c_login})" if c_login else "PR author"
+              updates = preview.get("updates") or []
+              skipped = preview.get("skipped") or []
+              rejected = preview.get("rejected") or []
+
+              if updates:
+                  lines.append(f"- **Status:** Ready — on merge, {contrib_md}'s GitHub profile will automatically claim:")
+                  for u in updates:
+                      ms = float(u["ms"])
+                      ms_str = f"{ms:.3f} ms" if ms < 0.1 else f"{ms:.2f} ms"
+                      prev_str = f"beats `{u['previous_ms']} ms`" if u.get("previous_ms") is not None else "claims Open slot"
+                      lines.append(
+                          f"  - **{u['chip']}** / `{u['problem']}` → **`{ms_str}`** (`{u['kernel']}`, {prev_str})"
+                      )
+              elif not preview.get("has_result_block"):
+                  lines.append(
+                      f"- **Status:** Missing `<!-- tokbench-result ... -->` block. Run `tokbench check-pr` on your target CPU and paste `pr_result_block` into the PR description so {contrib_md}'s GitHub profile claims the record automatically on merge."
+                  )
+              else:
+                  lines.append("- **Status:** Result block detected, but no leaderboard slot would update:")
+                  for s in skipped:
+                      lines.append(f"  - Skipped `{s.get('kernel', '?')}`: {s.get('reason', '')}")
+                  for r in rejected:
+                      lines.append(f"  - Rejected `{r.get('path', 'payload')}`: {r.get('reason', '')}")
+
+              lines.append(f"- **CI Run**: [View full logs]({run_url})")
 
               body = "\n".join(lines) + "\n"
 

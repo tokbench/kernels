@@ -1,8 +1,7 @@
 name: Update Leaderboard & Dist Headers on Merge
 
 on:
-  pull_request_target:
-    types: [closed]
+  push:
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -13,18 +12,20 @@ on:
 
 permissions:
   contents: write
-  pull-requests: read
+  pull-requests: write
 
 concurrency:
   group: update-board-main
   cancel-in-progress: false
 
 env:
-  TOKBENCH_CLI_TAG: cli-v0.1.4
+  TOKBENCH_CLI_TAG: cli-v0.1.6
 
 jobs:
   update-board:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.actor != 'github-actions[bot]' && !startsWith(github.event.head_commit.message, 'chore(board):'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main (trusted base commit only)
@@ -33,33 +34,165 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Apply PR tokbench-result to records.json (if present)
+      - name: Discover merged PR(s) and apply tokbench-result to records.json
+        id: ingest
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ github.sha }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+          COMMITS_JSON: ${{ toJson(github.event.commits) }}
         run: |
-          if [ -z "$PR_NUMBER" ]; then
-            echo "No PR number provided; skipping PR result ingestion."
-            exit 0
-          fi
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess, sys
 
-          gh pr view "$PR_NUMBER" --json body,author,files > "${RUNNER_TEMP}/pr_meta.json"
-          python3 - "${RUNNER_TEMP}/pr_meta.json" "${RUNNER_TEMP}/pr_body.txt" "${RUNNER_TEMP}/pr_files.txt" "${RUNNER_TEMP}/pr_author.txt" <<'PY'
-          import json, pathlib, sys
-          data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-          pathlib.Path(sys.argv[2]).write_text(data.get("body") or "", encoding="utf-8")
-          files = [f["path"] for f in (data.get("files") or []) if isinstance(f, dict) and f.get("path")]
-          pathlib.Path(sys.argv[3]).write_text("\n".join(files) + "\n", encoding="utf-8")
-          author = (data.get("author") or {}).get("login") or ""
-          pathlib.Path(sys.argv[4]).write_text(author, encoding="utf-8")
+          repo = os.environ["REPO"]
+          event_name = os.environ["EVENT_NAME"]
+          input_pr = (os.environ.get("INPUT_PR_NUMBER") or "").strip()
+          runner_temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          summaries_dir = runner_temp / "board-summaries"
+          summaries_dir.mkdir(parents=True, exist_ok=True)
+
+          def gh_json(endpoint: str):
+              proc = subprocess.run(
+                  ["gh", "api", endpoint],
+                  capture_output=True,
+                  text=True,
+              )
+              if proc.returncode != 0:
+                  return None
+              try:
+                  return json.loads(proc.stdout)
+              except Exception:
+                  return None
+
+          def gh_paginated_list(endpoint: str) -> list:
+              proc = subprocess.run(
+                  ["gh", "api", "--paginate", "--slurp", endpoint],
+                  capture_output=True,
+                  text=True,
+              )
+              if proc.returncode != 0:
+                  return []
+              try:
+                  pages = json.loads(proc.stdout)
+              except Exception:
+                  return []
+              items = []
+              for page in pages:
+                  if isinstance(page, list):
+                      items.extend(page)
+              return items
+
+          pr_numbers: list[int] = []
+          if input_pr:
+              if not input_pr.isdigit():
+                  raise SystemExit(f"Invalid pr_number input: {input_pr}")
+              pr_numbers = [int(input_pr)]
+          elif event_name == "push":
+              commits_raw = os.environ.get("COMMITS_JSON") or "[]"
+              try:
+                  commits = json.loads(commits_raw)
+              except Exception:
+                  commits = []
+              shas = [c.get("id") for c in commits if isinstance(c, dict) and c.get("id")]
+              head_sha = os.environ.get("HEAD_SHA") or ""
+              if head_sha and head_sha not in shas:
+                  shas.append(head_sha)
+
+              found: dict[int, str] = {}
+              for sha in shas:
+                  pulls = gh_json(f"repos/{repo}/commits/{sha}/pulls")
+                  if not isinstance(pulls, list):
+                      continue
+                  for pr in pulls:
+                      if not isinstance(pr, dict):
+                          continue
+                      if pr.get("merged_at") and (pr.get("base") or {}).get("ref") == "main":
+                          num = pr.get("number")
+                          if isinstance(num, int):
+                              found[num] = str(pr.get("merged_at") or "")
+
+              # Fallback if GitHub's commit->pulls index lags behind push by a moment
+              if not found:
+                  head_msg = os.environ.get("HEAD_MSG") or ""
+                  m = re.search(r"(?:Merge pull request #(\d+)|\(#(\d+)\))", head_msg)
+                  if m:
+                      cand = int(m.group(1) or m.group(2))
+                      pr = gh_json(f"repos/{repo}/pulls/{cand}")
+                      if isinstance(pr, dict) and pr.get("merged") and (pr.get("base") or {}).get("ref") == "main":
+                          found[cand] = str(pr.get("merged_at") or "")
+
+              pr_numbers = [num for num, _ in sorted(found.items(), key=lambda kv: (kv[1], kv[0]))]
+
+          if not pr_numbers:
+              print("No merged PRs associated with this push; skipping PR result ingestion.")
+          else:
+              print(f"Processing merged PR(s): {pr_numbers}")
+
+          applied_prs: list[int] = []
+          for pr_num in pr_numbers:
+              pr = gh_json(f"repos/{repo}/pulls/{pr_num}")
+              if not isinstance(pr, dict):
+                  print(f"::warning::Failed to fetch PR #{pr_num}; skipping.")
+                  continue
+              if not pr.get("merged") and not pr.get("merged_at"):
+                  print(f"PR #{pr_num} is not merged; skipping.")
+                  continue
+
+              user = pr.get("user") if isinstance(pr.get("user"), dict) else {}
+              login = str(user.get("login") or "").strip()
+              display_name = ""
+              if login and not login.lower().endswith("[bot]") and str(user.get("type") or "").lower() != "bot":
+                  uinfo = gh_json(f"users/{login}")
+                  if isinstance(uinfo, dict) and isinstance(uinfo.get("name"), str):
+                      display_name = uinfo["name"].strip()
+
+              pr_files = [
+                  f["filename"]
+                  for f in gh_paginated_list(f"repos/{repo}/pulls/{pr_num}/files?per_page=100")
+                  if isinstance(f, dict) and isinstance(f.get("filename"), str)
+              ]
+
+              pr_meta = {
+                  "number": pr.get("number"),
+                  "html_url": pr.get("html_url"),
+                  "merged_at": pr.get("merged_at"),
+                  "body": pr.get("body") or "",
+                  "author": {
+                      "login": login,
+                      "id": user.get("id"),
+                      "name": display_name,
+                      "avatar_url": user.get("avatar_url") or "",
+                      "html_url": user.get("html_url") or "",
+                      "type": user.get("type") or "User",
+                  },
+                  "files": pr_files,
+              }
+              meta_path = runner_temp / f"pr_meta_{pr_num}.json"
+              summary_path = summaries_dir / f"summary-{pr_num}.json"
+              meta_path.write_text(json.dumps(pr_meta, indent=2), encoding="utf-8")
+
+              subprocess.run(
+                  [
+                      sys.executable,
+                      "scripts/update_records.py",
+                      "--pr-meta",
+                      str(meta_path),
+                      "--verification",
+                      "self_reported",
+                      "--summary-json",
+                      str(summary_path),
+                  ],
+                  check=True,
+              )
+              applied_prs.append(pr_num)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh_out:
+              gh_out.write(f"pr_numbers={','.join(str(n) for n in applied_prs)}\n")
           PY
-
-          PR_AUTHOR="$(cat "${RUNNER_TEMP}/pr_author.txt")"
-          python3 scripts/update_records.py \
-            --from-pr-body "${RUNNER_TEMP}/pr_body.txt" \
-            --changed-files "${RUNNER_TEMP}/pr_files.txt" \
-            --pr-author "$PR_AUTHOR" \
-            --verification self_reported
 
       - name: Download prebuilt tokbench CLI (${{ env.TOKBENCH_CLI_TAG }})
         shell: python
@@ -96,30 +229,133 @@ jobs:
         run: tokbench amalgamate
 
       - name: Commit and push updated records.json / dist headers
+        id: commit
         env:
-          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
+          PR_NUMBERS: ${{ steps.ingest.outputs.pr_numbers }}
         run: |
           if [ -z "$(git status --porcelain records.json dist/)" ]; then
             echo "No changes to records.json or dist/; nothing to commit."
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add records.json dist/
-          if [ -n "$PR_NUMBER" ]; then
-            git commit -m "chore(board): sync records.json and dist headers from PR #${PR_NUMBER}"
+          if [ -n "$PR_NUMBERS" ]; then
+            PR_REFS="$(echo "$PR_NUMBERS" | sed 's/[0-9][0-9]*/#&/g; s/,/, /g')"
+            git commit -m "chore(board): sync records.json and dist headers from PR ${PR_REFS}"
           else
             git commit -m "chore(board): sync records.json and dist headers"
           fi
           git push origin main
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Trigger on-demand tokbench.app cache revalidation (optional)
+      - name: Post leaderboard sync comment on merged PR(s)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+
+          repo = os.environ["REPO"]
+          summaries_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "board-summaries"
+          if not summaries_dir.is_dir():
+              raise SystemExit(0)
+
+          for sf in sorted(summaries_dir.glob("summary-*.json")):
+              summary = json.loads(sf.read_text(encoding="utf-8"))
+              pr_num = summary.get("pr_number")
+              if not isinstance(pr_num, int) or pr_num <= 0:
+                  continue
+              updates = summary.get("updates") or []
+              skipped = summary.get("skipped") or []
+              rejected = summary.get("rejected") or []
+              if not updates and not summary.get("has_result_block"):
+                  continue
+
+              contrib = summary.get("contributor") or {}
+              login = contrib.get("login")
+              contrib_md = f"[@{login}](https://github.com/{login})" if login else "contributor"
+
+              lines = ["<!-- tokbench-board-sync -->"]
+              if updates:
+                  lines.append("### TokBench Leaderboard Updated")
+                  lines.append("")
+                  lines.append(f"Linked to verified GitHub profile {contrib_md} and synced to `records.json` & [tokbench.app](https://www.tokbench.app/#problems).")
+                  lines.append("")
+                  lines.append("| Chip | Problem | Record | Kernel | Previous | Model |")
+                  lines.append("|---|---|---|---|---|---|")
+                  for u in updates:
+                      ms = float(u["ms"])
+                      ms_str = f"{ms:.3f} ms" if ms < 0.1 else f"{ms:.2f} ms"
+                      prev_str = (
+                          f"`{u['previous_ms']} ms` ({u.get('previous_holder') or '?'})"
+                          if u.get("previous_ms") is not None
+                          else "Open"
+                      )
+                      kurl = f"https://github.com/{repo}/blob/main/{u['path']}"
+                      model_str = f"`{u['model']}`" if u.get("model") else "—"
+                      lines.append(
+                          f"| {u['chip']} | `{u['problem']}` | **{ms_str}** | [`{u['kernel']}`]({kurl}) | {prev_str} | {model_str} |"
+                      )
+              else:
+                  lines.append("### TokBench Leaderboard Sync (No Update)")
+                  lines.append("")
+                  lines.append("PR merged cleanly, and `records.json` kept the existing record(s):")
+
+              if skipped:
+                  lines.append("")
+                  lines.append("**Skipped:**")
+                  for s in skipped:
+                      lines.append(f"- `{s.get('kernel', '?')}`: {s.get('reason', '')}")
+              if rejected:
+                  lines.append("")
+                  lines.append("**Rejected:**")
+                  for r in rejected:
+                      target = r.get("path") or "payload"
+                      lines.append(f"- `{target}`: {r.get('reason', '')}")
+
+              body = "\n".join(lines) + "\n"
+              comments_proc = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/issues/{pr_num}/comments?per_page=100"],
+                  capture_output=True,
+                  text=True,
+              )
+              existing_id = None
+              if comments_proc.returncode == 0:
+                  for c in json.loads(comments_proc.stdout):
+                      if "<!-- tokbench-board-sync -->" in (c.get("body") or ""):
+                          existing_id = c["id"]
+                          break
+
+              payload_path = summaries_dir / f"comment-{pr_num}.json"
+              payload_path.write_text(json.dumps({"body": body}), encoding="utf-8")
+              if existing_id:
+                  subprocess.run(
+                      ["gh", "api", "-X", "PATCH", f"repos/{repo}/issues/comments/{existing_id}", "--input", str(payload_path)],
+                      check=False,
+                  )
+              else:
+                  subprocess.run(
+                      ["gh", "api", "-X", "POST", f"repos/{repo}/issues/{pr_num}/comments", "--input", str(payload_path)],
+                      check=False,
+                  )
+          PY
+
+      - name: Trigger on-demand tokbench.app cache revalidation & warm cache
         if: env.REVALIDATE_URL != '' && env.REVALIDATE_SECRET != ''
         env:
           REVALIDATE_URL: ${{ vars.TOKBENCH_REVALIDATE_URL }}
           REVALIDATE_SECRET: ${{ secrets.TOKBENCH_REVALIDATE_SECRET }}
         run: |
-          curl -fsS -X POST "$REVALIDATE_URL" \
+          if curl -fsS -X POST "$REVALIDATE_URL" \
             -H "Authorization: Bearer $REVALIDATE_SECRET" \
             -H "Content-Type: application/json" \
-            -d '{"tag":"record-board"}' || echo "::warning::Revalidation webhook failed (ISR 5m fallback remains active)"
+            -d '{"tag":"record-board"}'; then
+            echo ""
+            # Warm the stale-while-revalidate cache so visitors immediately see the new record
+            curl -fsS -o /dev/null --max-time 15 "https://www.tokbench.app/" || true
+          else
+            echo "::warning::Revalidation webhook failed (ISR 5m fallback remains active)"
+          fi
