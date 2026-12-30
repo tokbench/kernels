@@ -8,7 +8,7 @@
 
 /* Portable float32 -> IEEE-754 binary16 encoder for deterministic test generation. */
 static inline uint16_t pb_fp32_to_fp16(float f) {
-#if defined(__ARM_FP16_FORMAT_IEEE) || defined(__FLT16_MANT_DIG__)
+#if defined(__ARM_FP16_FORMAT_IEEE) || (defined(__FLT16_MANT_DIG__) && (!defined(_WIN32) || defined(__F16C__)))
     union { uint16_t u; _Float16 h; } conv;
     conv.h = (_Float16)f;
     return conv.u;

@@ -76,7 +76,7 @@ typedef struct {
 } pb_q8_0_block_t;
 
 static inline float pb_fp16_to_fp32(uint16_t h) {
-#if defined(__ARM_FP16_FORMAT_IEEE) || defined(__FLT16_MANT_DIG__)
+#if defined(__ARM_FP16_FORMAT_IEEE) || (defined(__FLT16_MANT_DIG__) && (!defined(_WIN32) || defined(__F16C__)))
     union { uint16_t u; _Float16 f; } conv;
     conv.u = h;
     return (float)conv.f;
