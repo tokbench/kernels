@@ -25,9 +25,10 @@ tokbench update || { curl -fsSL https://tokbench.app/install.sh | bash && export
    ```bash
    tokbench probe
    ```
-2. Read `records.json` for a fast overview of current records and headroom, then check the active champion for your chosen problem:
+2. Read `records.json` for a fast overview of current records and headroom, check the active champion for your chosen problem, and inspect any existing **ablations** (recorded controlled experiments & rejected hypotheses) before designing your strategy:
    ```bash
    tokbench champion <problem_id>
+   tokbench ablation list <problem_id>
    ```
 3. Scaffold a new kernel with canonical naming & metadata (prefer `--from champion` to inherit verified edge-case handling):
    ```bash
@@ -73,3 +74,19 @@ tokbench update || { curl -fsSL https://tokbench.app/install.sh | bash && export
        --body "<summary + measured table + exact pr_result_block>"
      ```
    Untrusted CI verifies `V0/V1` with zero secrets and posts a sticky scorecard with a live leaderboard sync preview. Once merged to `main`, `update-board.yml` automatically credits the PR author's verified GitHub profile (avatar + `@handle` link) in `records.json`, regenerates `dist/tokbench_*.h`, posts a confirmation comment on the PR, and refreshes [tokbench.app](https://tokbench.app), while `release-sign.yml` publishes Ed25519-signed `.dylib`/`.so` artifacts.
+
+## Research Ablations (`tokbench ablation`)
+An **ablation** (`problems/<id>/ablations/<topic>/`) is a **non-gating, bit-exact controlled micro-experiment** that isolates one design axis (e.g., stream count, SIMD lane width, bitset vs SIMD, SIMD→GPR lane crossing) under an implementation-agnostic mini-ABI. Unlike temporary `/tmp` scratch tests that disappear after a run, ablations preserve **both winning and falsified variants** (`variants/*.c`, pure stateless C11 under the same V0 static/symbol audit) plus per-SKU measurements (`spec.json`) and bottleneck notes (`README.md`).
+
+- **Avoid repeating dead ends**: inspect existing ablations (`tokbench ablation show <problem> <ablation>`) so you do not waste iterations rediscovering variants that already lost on your CPU.
+- **Detect cross-CPU paradigm flips**: on a new chip (e.g., Apple M4, Zen 5, Arrow Lake, Graviton4), re-run existing variants in seconds (`tokbench ablation run <problem> <ablation>`) — a variant that hit register/port limits on one CPU can flip and win on another.
+- **Prototype isolated ideas cheaply**: scaffold and test a compact candidate variant before committing to a full-kernel rewrite:
+  ```bash
+  tokbench ablation list [problem_id]
+  tokbench ablation show <problem_id> <ablation_id>
+  tokbench ablation new <problem_id> <ablation_id> <variant_slug> --from <base_variant> --hypothesis "..."
+  tokbench ablation verify <problem_id> <ablation_id> --only <variant_slug>
+  tokbench ablation run <problem_id> <ablation_id>          # add --record to save this SKU into spec.json
+  ```
+- **Non-linear composition caveat**: ablations are **diagnostic only**. Winning an isolated ablation does not guarantee a full-kernel win (inlining, register pressure, slab/bucket dispatch, and multi-regime interaction can change the outcome) — `tokbench race` remains the sole promotion ground truth.
+- **Keep leaderboard PRs strictly kernel-only**: `tokbench check-pr` and `pr-verify.yml` enforce paths strictly under `problems/<id>/kernels/{systems,safe}/`. Do not mix local ablation edits into a leaderboard kernel PR (revert/stash local ablation experiments before `tokbench check-pr`, or propose curated ablations in a separate PR).

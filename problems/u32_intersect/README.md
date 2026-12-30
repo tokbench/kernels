@@ -25,7 +25,12 @@ Composite throughput across 4 real-world posting-list regimes:
 ## Quick Commands
 ```bash
 tokbench champion u32_intersect
+tokbench ablation list u32_intersect
+tokbench ablation run u32_intersect balanced_simd
 tokbench new u32_intersect <strategy> --tier systems
 tokbench verify --strict-meta <kernel_file>
 tokbench race <kernel_file>
 ```
+
+## Research Ablations
+- [`ablations/balanced_simd/`](./ablations/balanced_simd/README.md) — Controlled bit-exact comparison of balanced-regime paradigms (`scalar`, `bitset64`, `2u16`, `4u16_addp`, `4u16_umov`, `4u32`, `4u8`, `6u16`) across `dense`, `sparse`, and `wide_step` regimes.

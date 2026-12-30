@@ -1,0 +1,55 @@
+{
+  "ablation_id": "balanced_simd",
+  "problem": "u32_intersect",
+  "version": "1.0",
+  "gating": false,
+  "abi_function": "pb_u32_ablation",
+  "abi_signature": "size_t pb_u32_ablation(const uint32_t *a, size_t n, const uint32_t *b, size_t m, uint32_t *out)",
+  "question": "Which balanced-regime intersection paradigm (stream count, prefix-bucket width, scalar bitset vs SIMD, SIMD->GPR lane extract) saturates a given CPU without spilling, and where do prefix-bucketing strategies hit a cliff?",
+  "regimes": [
+    { "name": "dense", "n": 131072, "m": 131072, "max_step": 7, "overlap_approx": "25%" },
+    { "name": "sparse", "n": 131072, "m": 131072, "max_step": 180, "overlap_approx": "1%" },
+    { "name": "wide_step", "n": 131072, "m": 131072, "max_step": 40000, "overlap_approx": "0.005%" }
+  ],
+  "recorded_runs": [
+    {
+      "sku_id": "apple_m3_pro_6p6e_arm64",
+      "cpu_model": "Apple M3 Pro",
+      "os": "macos",
+      "arch": "arm64",
+      "rounds": 24,
+      "regimes": {
+        "dense": [
+          { "variant": "scalar",    "p50_us": 545.54, "peak_us": 524.62, "melems_s": 480.52,  "eff_gb_s": 2.162,  "ratio_vs_scalar": 1.000 },
+          { "variant": "2u16",      "p50_us": 113.38, "peak_us": 108.21, "melems_s": 2312.19, "eff_gb_s": 10.405, "ratio_vs_scalar": 4.812 },
+          { "variant": "4u16_addp", "p50_us": 74.75,  "peak_us": 71.25,  "melems_s": 3506.94, "eff_gb_s": 15.782, "ratio_vs_scalar": 7.298 },
+          { "variant": "4u16_umov", "p50_us": 87.12,  "peak_us": 86.62,  "melems_s": 3008.83, "eff_gb_s": 13.540, "ratio_vs_scalar": 6.262 },
+          { "variant": "4u32",      "p50_us": 87.71,  "peak_us": 86.96,  "melems_s": 2988.83, "eff_gb_s": 13.450, "ratio_vs_scalar": 6.220 },
+          { "variant": "4u8",       "p50_us": 160.00, "peak_us": 152.83, "melems_s": 1638.40, "eff_gb_s": 7.373,  "ratio_vs_scalar": 3.410 },
+          { "variant": "6u16",      "p50_us": 144.12, "peak_us": 139.79, "melems_s": 1818.87, "eff_gb_s": 8.185,  "ratio_vs_scalar": 3.785 },
+          { "variant": "bitset64",  "p50_us": 165.96, "peak_us": 159.58, "melems_s": 1579.58, "eff_gb_s": 7.109,  "ratio_vs_scalar": 3.287 }
+        ],
+        "sparse": [
+          { "variant": "scalar",    "p50_us": 521.50,  "peak_us": 504.33,  "melems_s": 502.67,  "eff_gb_s": 2.022,  "ratio_vs_scalar": 1.000 },
+          { "variant": "2u16",      "p50_us": 120.00,  "peak_us": 110.00,  "melems_s": 2184.53, "eff_gb_s": 8.786,  "ratio_vs_scalar": 4.346 },
+          { "variant": "4u16_addp", "p50_us": 83.75,   "peak_us": 72.21,   "melems_s": 3130.08, "eff_gb_s": 12.588, "ratio_vs_scalar": 6.227 },
+          { "variant": "4u16_umov", "p50_us": 102.42,  "peak_us": 92.54,   "melems_s": 2559.58, "eff_gb_s": 10.294, "ratio_vs_scalar": 5.092 },
+          { "variant": "4u32",      "p50_us": 87.00,   "peak_us": 78.67,   "melems_s": 3013.15, "eff_gb_s": 12.118, "ratio_vs_scalar": 5.994 },
+          { "variant": "4u8",       "p50_us": 1320.67, "peak_us": 1255.21, "melems_s": 198.49,  "eff_gb_s": 0.798,  "ratio_vs_scalar": 0.395 },
+          { "variant": "6u16",      "p50_us": 118.75,  "peak_us": 106.29,  "melems_s": 2207.53, "eff_gb_s": 8.878,  "ratio_vs_scalar": 4.392 },
+          { "variant": "bitset64",  "p50_us": 815.12,  "peak_us": 776.21,  "melems_s": 321.60,  "eff_gb_s": 1.293,  "ratio_vs_scalar": 0.640 }
+        ],
+        "wide_step": [
+          { "variant": "scalar",    "p50_us": 523.42,  "peak_us": 503.12,  "melems_s": 500.83,  "eff_gb_s": 2.003,  "ratio_vs_scalar": 1.000 },
+          { "variant": "2u16",      "p50_us": 1340.46, "peak_us": 1261.12, "melems_s": 195.56,  "eff_gb_s": 0.782,  "ratio_vs_scalar": 0.390 },
+          { "variant": "4u16_addp", "p50_us": 1314.96, "peak_us": 1249.54, "melems_s": 199.36,  "eff_gb_s": 0.797,  "ratio_vs_scalar": 0.398 },
+          { "variant": "4u16_umov", "p50_us": 1330.38, "peak_us": 1262.58, "melems_s": 197.05,  "eff_gb_s": 0.788,  "ratio_vs_scalar": 0.393 },
+          { "variant": "4u32",      "p50_us": 81.58,   "peak_us": 74.83,   "melems_s": 3213.22, "eff_gb_s": 12.853, "ratio_vs_scalar": 6.416 },
+          { "variant": "4u8",       "p50_us": 3520.67, "peak_us": 3426.21, "melems_s": 74.46,   "eff_gb_s": 0.298,  "ratio_vs_scalar": 0.149 },
+          { "variant": "6u16",      "p50_us": 1151.50, "peak_us": 1080.17, "melems_s": 227.65,  "eff_gb_s": 0.911,  "ratio_vs_scalar": 0.455 },
+          { "variant": "bitset64",  "p50_us": 684.04,  "peak_us": 648.17,  "melems_s": 383.23,  "eff_gb_s": 1.533,  "ratio_vs_scalar": 0.765 }
+        ]
+      }
+    }
+  ]
+}
