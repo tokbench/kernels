@@ -37,6 +37,11 @@ PR_RESULT_RE = re.compile(r"<!--\s*tokbench-result\s*(\{.*?\})\s*-->", re.S)
 SYSTEMS_KERNEL_PATH_RE = re.compile(r"^problems/([a-z0-9_]+)/kernels/systems/([a-z0-9_]+\.c)$")
 
 
+def sanitize_label(text: str, max_len: int) -> str:
+    cleaned = re.sub(r"[\x00-\x1f\x7f<>`]", "", text).strip()
+    return cleaned[:max_len]
+
+
 def round_ms(val: float) -> float:
     return round(val, 3) if val < 0.1 else round(val, 2)
 
@@ -102,8 +107,8 @@ def apply_pr_body(
     if not isinstance(payload, dict) or payload.get("schema_version") != 1:
         return False, ["Unsupported tokbench-result schema_version (expected 1); skipping."]
 
-    cpu_model = str(payload.get("cpu_model") or "").strip()
-    sku_id = str(payload.get("sku_id") or "").strip() or None
+    cpu_model = sanitize_label(str(payload.get("cpu_model") or ""), 80)
+    sku_id = sanitize_label(str(payload.get("sku_id") or ""), 80) or None
     results = payload.get("results")
     if not cpu_model or not isinstance(results, list):
         return False, ["Missing cpu_model or results array in tokbench-result; skipping."]
@@ -140,8 +145,16 @@ def apply_pr_body(
             continue
 
         raw_ms = item.get("ms")
-        if not isinstance(raw_ms, (int, float)) or not math.isfinite(raw_ms) or raw_ms <= 0:
-            notes.append(f"Reject `{rel_path}`: invalid ms `{raw_ms}`")
+        if not isinstance(raw_ms, (int, float)) or not math.isfinite(raw_ms) or raw_ms < 0.001 or raw_ms > 600000.0:
+            notes.append(f"Reject `{rel_path}`: implausible ms `{raw_ms}`")
+            continue
+        raw_pairs = item.get("pairs")
+        if raw_pairs is not None and (not isinstance(raw_pairs, int) or raw_pairs < 20):
+            notes.append(f"Reject `{rel_path}`: insufficient ABABAB pairs `{raw_pairs}` (min 20)")
+            continue
+        raw_ci_lo = item.get("ci95_low")
+        if raw_ci_lo is not None and (not isinstance(raw_ci_lo, (int, float)) or not math.isfinite(raw_ci_lo) or raw_ci_lo <= 1.015):
+            notes.append(f"Reject `{rel_path}`: ci95_low `{raw_ci_lo}` does not clear 1.015 promotion threshold")
             continue
         new_ms = round_ms(float(raw_ms))
 
@@ -155,16 +168,17 @@ def apply_pr_body(
 
         raw_base = item.get("baseline_ms")
         baseline_ms: float | None = None
-        if isinstance(raw_base, (int, float)) and math.isfinite(raw_base) and raw_base > 0:
+        if isinstance(raw_base, (int, float)) and math.isfinite(raw_base) and 0.001 <= raw_base <= 600000.0:
             baseline_ms = round_ms(float(raw_base))
         elif prev and isinstance(prev.get("baseline_ms"), (int, float)):
             baseline_ms = float(prev["baseline_ms"])
 
-        author_raw = str(item.get("author") or "").strip()
+        author_raw = sanitize_label(str(item.get("author") or ""), 40)
         if author_raw and author_raw not in {"@local", "local", "unknown", "@unknown"}:
             holder = author_raw
         elif pr_author:
-            holder = pr_author if pr_author.startswith("@") else f"@{pr_author}"
+            safe_pr_author = sanitize_label(pr_author, 39)
+            holder = safe_pr_author if safe_pr_author.startswith("@") else f"@{safe_pr_author}"
         else:
             holder = "community"
 

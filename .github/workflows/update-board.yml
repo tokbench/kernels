@@ -78,3 +78,14 @@ jobs:
             git commit -m "chore(board): sync records.json and dist headers"
           fi
           git push origin main
+
+      - name: Trigger on-demand tokbench.app cache revalidation (optional)
+        if: env.REVALIDATE_URL != '' && env.REVALIDATE_SECRET != ''
+        env:
+          REVALIDATE_URL: ${{ vars.TOKBENCH_REVALIDATE_URL }}
+          REVALIDATE_SECRET: ${{ secrets.TOKBENCH_REVALIDATE_SECRET }}
+        run: |
+          curl -fsS -X POST "$REVALIDATE_URL" \
+            -H "Authorization: Bearer $REVALIDATE_SECRET" \
+            -H "Content-Type: application/json" \
+            -d '{"tag":"record-board"}' || echo "::warning::Revalidation webhook failed (ISR 5m fallback remains active)"

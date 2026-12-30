@@ -290,11 +290,13 @@ jobs:
                   ], check=True)
                   variant = subprocess.run([str(pbin)], capture_output=True, text=True, check=True).stdout.strip()
                   print(f"[DIST PASS] {prob:18s} | arch={arch:6s} | active_variant={variant}", flush=True)
-                  if prob in ("utf8_validate", "u32_intersect"):
-                      if arch == "x86_64":
-                          assert variant.startswith("x86_64_avx2"), f"Expected x86_64_avx2 dispatch on {arch}, got {variant}"
-                      elif arch == "arm64":
-                          assert variant.startswith("arm64_neon"), f"Expected arm64_neon dispatch on {arch}, got {variant}"
+                  if arch == "x86_64":
+                      assert variant.startswith("x86_64_avx2"), f"Expected x86_64_avx2 dispatch for {prob} on {arch}, got {variant}"
+                  elif arch == "arm64":
+                      if prob in ("utf8_validate", "u32_intersect", "varint_decode"):
+                          assert variant.startswith("arm64_neon"), f"Expected arm64_neon dispatch for {prob} on {arch}, got {variant}"
+                      elif prob == "lz4_block_decode":
+                          assert variant.startswith("arm64_base"), f"Expected arm64_base dispatch for {prob} on {arch}, got {variant}"
 
       - name: Build & smoke-test ABABAB race_runner (Safe Rust + Native SIMD)
         shell: python
@@ -359,17 +361,21 @@ jobs:
               ], check=True)
               run_race(runner, "utf8_validate", lib_a, lib_b, "baseline vs rust_safe_std")
 
-              # 2. Native SIMD race (AVX2 on x86_64, NEON on arm64)
+              # 2. Native SIMD race (all 5 AVX2 kernels on x86_64, NEON on arm64)
               if arch == "x86_64":
-                  lib_avx_utf8 = t / f"utf8_avx2{lib_ext}"
-                  build_c_lib("problems/utf8_validate/kernels/systems/x86_avx2__avx2_lookup.c", lib_avx_utf8, ("-mavx2",))
-                  run_race(runner, "utf8_validate", lib_a, lib_avx_utf8, "baseline vs x86_avx2__avx2_lookup")
-
-                  lib_u32_base = t / f"u32_base{lib_ext}"
-                  lib_u32_avx2 = t / f"u32_avx2{lib_ext}"
-                  build_c_lib("problems/u32_intersect/kernels/baseline.c", lib_u32_base)
-                  build_c_lib("problems/u32_intersect/kernels/systems/x86_avx2__avx2_adaptive.c", lib_u32_avx2, ("-mavx2",))
-                  run_race(runner, "u32_intersect", lib_u32_base, lib_u32_avx2, "baseline vs x86_avx2__avx2_adaptive")
+                  x86_matchups = [
+                      ("utf8_validate", "problems/utf8_validate/kernels/systems/x86_avx2__avx2_lookup.c"),
+                      ("u32_intersect", "problems/u32_intersect/kernels/systems/x86_avx2__avx2_adaptive.c"),
+                      ("varint_decode", "problems/varint_decode/kernels/systems/x86_avx2__avx2_varint.c"),
+                      ("q4_gemv", "problems/q4_gemv/kernels/systems/x86_avx2__avx2_maddubs.c"),
+                      ("lz4_block_decode", "problems/lz4_block_decode/kernels/systems/x86_avx2__avx2_wildcopy.c"),
+                  ]
+                  for prob, kpath in x86_matchups:
+                      lb = t / f"{prob}_base{lib_ext}"
+                      lx = t / f"{prob}_avx2{lib_ext}"
+                      build_c_lib(f"problems/{prob}/kernels/baseline.c", lb)
+                      build_c_lib(kpath, lx, ("-mavx2",))
+                      run_race(runner, prob, lb, lx, f"baseline vs {pathlib.Path(kpath).stem}")
               elif arch == "arm64":
                   lib_neon_utf8 = t / f"utf8_neon{lib_ext}"
                   build_c_lib("problems/utf8_validate/kernels/systems/apple_m3_pro_6p6e_arm64__neon_unroll64.c", lib_neon_utf8)

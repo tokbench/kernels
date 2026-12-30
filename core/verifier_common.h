@@ -49,9 +49,31 @@ static inline uint64_t pb_parse_seed(int argc, char **argv) {
 typedef struct {
     void  *base;
     size_t map_len;
+    size_t data_bytes;
     void  *ptr;
     size_t size;
 } pb_guarded_buf_t;
+
+static inline uint64_t pb_runtime_entropy_u64(uint64_t salt) {
+    uint64_t v = salt ^ (uint64_t)(uintptr_t)&salt;
+#if defined(_WIN32)
+    LARGE_INTEGER qpc;
+    QueryPerformanceCounter(&qpc);
+    v ^= (uint64_t)qpc.QuadPart * 0x9E3779B97F4A7C15ULL;
+    v ^= ((uint64_t)GetCurrentProcessId() << 32);
+#else
+    v ^= ((uint64_t)getpid() << 32);
+    FILE *ur = fopen("/dev/urandom", "rb");
+    if (ur) {
+        uint64_t r = 0;
+        if (fread(&r, sizeof(r), 1, ur) == 1) v ^= r;
+        fclose(ur);
+    }
+#endif
+    pb_rng_t mix;
+    pb_rng_init(&mix, v ? v : 0xA5A5A5A55A5A5A5AULL);
+    return pb_rng_next(&mix);
+}
 
 static inline pb_guarded_buf_t pb_alloc_guarded(size_t size, size_t align) {
     pb_guarded_buf_t g;
@@ -104,15 +126,34 @@ static inline pb_guarded_buf_t pb_alloc_guarded(size_t size, size_t align) {
     uintptr_t guard_addr = (uintptr_t)((uint8_t *)base + data_bytes);
     uintptr_t start_addr = (guard_addr - size) & ~(uintptr_t)(align - 1);
 
-    g.base    = base;
-    g.map_len = total_len;
-    g.ptr     = (void *)start_addr;
-    g.size    = size;
+    g.base       = base;
+    g.map_len    = total_len;
+    g.data_bytes = data_bytes;
+    g.ptr        = (void *)start_addr;
+    g.size       = size;
     return g;
 }
 
 static inline void pb_free_guarded(pb_guarded_buf_t *g) {
     if (g && g->base) {
+        const uint8_t *base_b = (const uint8_t *)g->base;
+        const uint8_t *ptr_b  = (const uint8_t *)g->ptr;
+        size_t front_slack = (size_t)(ptr_b - base_b);
+        for (size_t i = 0; i < front_slack; i++) {
+            if (base_b[i] != 0xA5u) {
+                fprintf(stderr, "FATAL: guard buffer underflow canary corrupted at offset -%zu\n",
+                        front_slack - i);
+                exit(1);
+            }
+        }
+        size_t back_start = front_slack + g->size;
+        for (size_t i = back_start; i < g->data_bytes; i++) {
+            if (base_b[i] != 0xA5u) {
+                fprintf(stderr, "FATAL: guard buffer overflow slack canary corrupted at offset +%zu\n",
+                        i - back_start);
+                exit(1);
+            }
+        }
 #if defined(_WIN32)
         VirtualFree(g->base, 0, MEM_RELEASE);
 #else

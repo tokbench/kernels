@@ -30,14 +30,15 @@ jobs:
           echo "Changed files:"
           echo "$CHANGED"
           KERNELS=""
-          for f in $CHANGED; do
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
             if [[ ! "$f" =~ ^problems/(varint_decode|u32_intersect|q4_gemv|utf8_validate|lz4_block_decode)/kernels/(safe|systems)/[a-z0-9_]+\.(c|rs)$ ]]; then
               echo "::error::Untrusted PR may only add/edit files under problems/<id>/kernels/{safe,systems}/"
               exit 1
             fi
             KERNELS="$KERNELS $f"
-          done
-          echo "kernels=$KERNELS" >> "$GITHUB_OUTPUT"
+          done <<< "$CHANGED"
+          echo "kernels=${KERNELS# }" >> "$GITHUB_OUTPUT"
 
   v0-v1-verify:
     needs: path-guard
@@ -187,15 +188,27 @@ jobs:
               gp.write(f"{bin_dir}\n")
           print(f"Installed {artifact} (sha256={actual[:16]}...) -> {bin_path}")
 
-      - name: Run V0 (Strict Meta + Static Audit + ASan/UBSan or Rust -F unsafe_code + Guard Page + Blind Seeds) & V1
+      - name: Run V0/V1 Verification & ABABAB Race Report
+        id: verify
         shell: python
         env:
           CHANGED_KERNELS: ${{ needs.path-guard.outputs.changed_kernels }}
+          MATRIX_OS: ${{ matrix.expected_os }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+          RUNNER_OS_LABEL: ${{ matrix.os }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          import json, os, shutil, subprocess, sys
+          import json, os, pathlib, shutil, subprocess, sys
 
           tokbench = shutil.which("tokbench") or "tokbench"
           kernels = os.environ["CHANGED_KERNELS"].split()
+          report_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "pr-report"
+          report_dir.mkdir(parents=True, exist_ok=True)
+
+          hw_proc = subprocess.run([tokbench, "probe"], capture_output=True, text=True)
+          hw = json.loads(hw_proc.stdout) if hw_proc.returncode == 0 and hw_proc.stdout.strip() else {}
+
           proc = subprocess.run(
               [tokbench, "verify", "--strict-meta", "--skip-incompatible-arch", *kernels],
               capture_output=True,
@@ -203,21 +216,55 @@ jobs:
           )
           if proc.stderr:
               print(proc.stderr, end="", flush=True)
-          if proc.returncode != 0:
-              if proc.stdout:
-                  try:
-                      data = json.loads(proc.stdout)
-                      items = data["results"] if "results" in data else [data]
-                      for r in items:
-                          if not r.get("ok"):
-                              print(json.dumps(r, indent=2), file=sys.stderr)
-                  except Exception:
-                      print(proc.stdout, file=sys.stderr)
-              sys.exit(proc.returncode)
-          if proc.stdout:
-              data = json.loads(proc.stdout)
-              if "results" in data:
-                  print(f"Verified {data['total']} kernel(s): {data['passed']} passed, {data['skipped']} skipped, {data['failed']} failed.")
-              else:
-                  tag = "SKIP" if data.get("skipped") else "PASS"
-                  print(f"[{tag}] {data['problem']:16s} | {data['tier']:8s} | {data['kernel']}")
+
+          items = []
+          if proc.stdout.strip():
+              try:
+                  data = json.loads(proc.stdout)
+                  items = data["results"] if "results" in data else [data]
+              except Exception:
+                  print(proc.stdout, file=sys.stderr)
+
+          races = []
+          if proc.returncode == 0:
+              for it in items:
+                  if it.get("ok") and not it.get("skipped"):
+                      tier_dir = "safe" if it.get("tier") == "safe" else "systems"
+                      kpath = f"problems/{it['problem']}/kernels/{tier_dir}/{it['kernel']}"
+                      rproc = subprocess.run([tokbench, "race", kpath], capture_output=True, text=True)
+                      if rproc.returncode == 0 and rproc.stdout.strip():
+                          try:
+                              races.append(json.loads(rproc.stdout))
+                          except Exception:
+                              pass
+
+          report = {
+              "pr_number": int(os.environ["PR_NUMBER"]),
+              "head_sha": os.environ["HEAD_SHA"],
+              "runner": os.environ["RUNNER_OS_LABEL"],
+              "os": os.environ["MATRIX_OS"],
+              "arch": os.environ["MATRIX_ARCH"],
+              "cpu_model": hw.get("cpu_model", ""),
+              "sku_id": hw.get("sku_id", ""),
+              "ok": proc.returncode == 0,
+              "results": items,
+              "races": races,
+          }
+          out_name = f"report-{os.environ['MATRIX_OS']}-{os.environ['MATRIX_ARCH']}.json"
+          (report_dir / out_name).write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+          for r in items:
+              tag = "SKIP" if r.get("skipped") else ("PASS" if r.get("ok") else "FAIL")
+              print(f"[{tag}] {r.get('problem','?'):16s} | {r.get('tier','?'):8s} | {r.get('kernel','?')}")
+              if not r.get("ok"):
+                  print(json.dumps(r, indent=2), file=sys.stderr)
+          sys.exit(proc.returncode)
+
+      - name: Upload PR Verification Report Artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-report-${{ matrix.expected_os }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pr-report/report-${{ matrix.expected_os }}-${{ matrix.arch }}.json
+          if-no-files-found: ignore
+          retention-days: 7
