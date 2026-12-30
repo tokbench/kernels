@@ -7,6 +7,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: pr-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TOKBENCH_CLI_TAG: cli-v0.1.0
+
 jobs:
   path-guard:
     runs-on: ubuntu-latest
@@ -39,28 +46,137 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
+            expected_os: macos
             arch: arm64
             msvc_arch: ""
           - os: ubuntu-latest
+            expected_os: linux
             arch: x86_64
             msvc_arch: ""
           - os: ubuntu-24.04-arm
+            expected_os: linux
             arch: arm64
             msvc_arch: ""
           - os: windows-latest
+            expected_os: windows
             arch: x86_64
             msvc_arch: x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+
       - name: Setup MSVC Developer Environment (Windows)
-        if: runner.os == 'Windows'
+        if: matrix.expected_os == 'windows'
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: ${{ matrix.msvc_arch }}
-      - name: Run V0 (Strict Meta + Static Audit + ASan/UBSan or Rust -F unsafe_code + Guard Page + Blind Seeds) & V1
-        shell: bash
+
+      - name: Ensure clang is installed (Linux)
+        if: matrix.expected_os == 'linux'
         run: |
-          python3 scripts/ci_verify.py --strict-meta --skip-incompatible-arch ${{ needs.path-guard.outputs.changed_kernels }}
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang llvm
+          fi
+          clang --version
+
+      - name: Ensure clang is on PATH (Windows)
+        if: matrix.expected_os == 'windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            $candidates = @(
+              "C:\Program Files\LLVM\bin",
+              "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin",
+              "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin",
+              "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\Llvm\x64\bin"
+            )
+            foreach ($dir in $candidates) {
+              if (Test-Path (Join-Path $dir "clang.exe")) {
+                Add-Content -Path $env:GITHUB_PATH -Value $dir
+                $env:PATH = "$dir;$env:PATH"
+                break
+              }
+            }
+          }
+          clang --version
+
+      - name: Download prebuilt tokbench CLI (${{ env.TOKBENCH_CLI_TAG }})
+        shell: python
+        env:
+          MATRIX_OS: ${{ matrix.expected_os }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: |
+          import hashlib, os, pathlib, stat, tarfile, urllib.request, zipfile
+
+          tag = os.environ["TOKBENCH_CLI_TAG"]
+          os_name = os.environ["MATRIX_OS"]
+          arch = os.environ["MATRIX_ARCH"]
+          ext = "zip" if os_name == "windows" else "tar.gz"
+          bin_name = "tokbench.exe" if os_name == "windows" else "tokbench"
+          artifact = f"tokbench-{os_name}-{arch}.{ext}"
+          base = f"https://github.com/tokbench/platform/releases/download/{tag}"
+
+          bin_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "tokbench-bin"
+          bin_dir.mkdir(parents=True, exist_ok=True)
+          archive_path = bin_dir / artifact
+          urllib.request.urlretrieve(f"{base}/{artifact}", archive_path)
+
+          sums_text = urllib.request.urlopen(f"{base}/SHA256SUMS.txt").read().decode("utf-8")
+          expected = next(
+              (line.split()[0] for line in sums_text.splitlines() if line.strip().endswith(f" {artifact}")),
+              None,
+          )
+          assert expected, f"Missing SHA256 entry for {artifact}"
+          actual = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+          assert actual == expected, f"SHA256 mismatch for {artifact}: {actual} != {expected}"
+
+          if ext == "zip":
+              with zipfile.ZipFile(archive_path) as zf:
+                  zf.extract(bin_name, bin_dir)
+          else:
+              with tarfile.open(archive_path, "r:gz") as tf:
+                  tf.extract(bin_name, bin_dir)
+          bin_path = bin_dir / bin_name
+          if os_name != "windows":
+              bin_path.chmod(bin_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+          with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as gp:
+              gp.write(f"{bin_dir}\n")
+          print(f"Installed {artifact} (sha256={actual[:16]}...) -> {bin_path}")
+
+      - name: Run V0 (Strict Meta + Static Audit + ASan/UBSan or Rust -F unsafe_code + Guard Page + Blind Seeds) & V1
+        shell: python
+        env:
+          CHANGED_KERNELS: ${{ needs.path-guard.outputs.changed_kernels }}
+        run: |
+          import json, os, shutil, subprocess, sys
+
+          tokbench = shutil.which("tokbench") or "tokbench"
+          kernels = os.environ["CHANGED_KERNELS"].split()
+          proc = subprocess.run(
+              [tokbench, "verify", "--strict-meta", "--skip-incompatible-arch", *kernels],
+              capture_output=True,
+              text=True,
+          )
+          if proc.stderr:
+              print(proc.stderr, end="", flush=True)
+          if proc.returncode != 0:
+              if proc.stdout:
+                  try:
+                      data = json.loads(proc.stdout)
+                      items = data["results"] if "results" in data else [data]
+                      for r in items:
+                          if not r.get("ok"):
+                              print(json.dumps(r, indent=2), file=sys.stderr)
+                  except Exception:
+                      print(proc.stdout, file=sys.stderr)
+              sys.exit(proc.returncode)
+          if proc.stdout:
+              data = json.loads(proc.stdout)
+              if "results" in data:
+                  print(f"Verified {data['total']} kernel(s): {data['passed']} passed, {data['skipped']} skipped, {data['failed']} failed.")
+              else:
+                  tag = "SKIP" if data.get("skipped") else "PASS"
+                  print(f"[{tag}] {data['problem']:16s} | {data['tier']:8s} | {data['kernel']}")

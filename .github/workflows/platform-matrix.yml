@@ -8,7 +8,6 @@ on:
       - "problems/**"
       - "dist/**"
       - "records.json"
-      - "scripts/ci_verify.py"
       - "scripts/amalgamate.py"
       - ".github/workflows/platform-matrix.yml"
   pull_request:
@@ -21,6 +20,9 @@ permissions:
 concurrency:
   group: platform-matrix-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  TOKBENCH_CLI_TAG: cli-v0.1.0
 
 jobs:
   verify-matrix:
@@ -40,12 +42,12 @@ jobs:
             arch: arm64
             msvc_arch: ""
           - label: macOS ARM64
-            os: macos-15
+            os: macos-26
             expected_os: macos
             arch: arm64
             msvc_arch: ""
           - label: macOS x86_64
-            os: macos-15-intel
+            os: macos-26-intel
             expected_os: macos
             arch: x86_64
             msvc_arch: ""
@@ -110,14 +112,80 @@ jobs:
           }
           clang --version
 
-      - name: Verify all kernels (strict metadata + arch-compatible execution)
+      - name: Download prebuilt tokbench CLI (${{ env.TOKBENCH_CLI_TAG }})
+        shell: python
+        env:
+          MATRIX_OS: ${{ matrix.expected_os }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: |
+          import hashlib, os, pathlib, stat, tarfile, urllib.request, zipfile
+
+          tag = os.environ["TOKBENCH_CLI_TAG"]
+          os_name = os.environ["MATRIX_OS"]
+          arch = os.environ["MATRIX_ARCH"]
+          ext = "zip" if os_name == "windows" else "tar.gz"
+          bin_name = "tokbench.exe" if os_name == "windows" else "tokbench"
+          artifact = f"tokbench-{os_name}-{arch}.{ext}"
+          base = f"https://github.com/tokbench/platform/releases/download/{tag}"
+
+          bin_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "tokbench-bin"
+          bin_dir.mkdir(parents=True, exist_ok=True)
+          archive_path = bin_dir / artifact
+          urllib.request.urlretrieve(f"{base}/{artifact}", archive_path)
+
+          sums_text = urllib.request.urlopen(f"{base}/SHA256SUMS.txt").read().decode("utf-8")
+          expected = next(
+              (line.split()[0] for line in sums_text.splitlines() if line.strip().endswith(f" {artifact}")),
+              None,
+          )
+          assert expected, f"Missing SHA256 entry for {artifact}"
+          actual = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+          assert actual == expected, f"SHA256 mismatch for {artifact}: {actual} != {expected}"
+
+          if ext == "zip":
+              with zipfile.ZipFile(archive_path) as zf:
+                  zf.extract(bin_name, bin_dir)
+          else:
+              with tarfile.open(archive_path, "r:gz") as tf:
+                  tf.extract(bin_name, bin_dir)
+          bin_path = bin_dir / bin_name
+          if os_name != "windows":
+              bin_path.chmod(bin_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+          with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as gp:
+              gp.write(f"{bin_dir}\n")
+          print(f"Installed {artifact} (sha256={actual[:16]}...) -> {bin_path}")
+
+      - name: Verify all kernels via tokbench CLI (strict metadata + arch-compatible execution)
         shell: python
         run: |
-          import subprocess, sys
-          rc = subprocess.run([
-              sys.executable, "scripts/ci_verify.py", "--strict-meta", "--skip-incompatible-arch"
-          ]).returncode
-          sys.exit(rc)
+          import json, shutil, subprocess, sys
+
+          tokbench = shutil.which("tokbench") or "tokbench"
+          ver = subprocess.run([tokbench, "--version"], capture_output=True, text=True, check=True)
+          print(ver.stdout.strip(), flush=True)
+
+          proc = subprocess.run(
+              [tokbench, "verify", "--strict-meta", "--skip-incompatible-arch", "--all"],
+              capture_output=True,
+              text=True,
+          )
+          if proc.stderr:
+              print(proc.stderr, end="", flush=True)
+          if proc.returncode != 0:
+              if proc.stdout:
+                  try:
+                      data = json.loads(proc.stdout)
+                      for r in data.get("results", []):
+                          if not r.get("ok"):
+                              print(json.dumps(r, indent=2), file=sys.stderr)
+                  except Exception:
+                      print(proc.stdout, file=sys.stderr)
+              sys.exit(proc.returncode)
+          data = json.loads(proc.stdout)
+          print(
+              f"Summary: total={data['total']} passed={data['passed']} skipped={data['skipped']} failed={data['failed']} (host={data['host_arch']} / {data['host_sku']})",
+              flush=True,
+          )
 
       - name: Verify amalgamated single-header runtime CPU dispatch (portable build without -mavx2)
         shell: python

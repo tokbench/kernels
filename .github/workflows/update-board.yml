@@ -1,0 +1,80 @@
+name: Update Leaderboard & Dist Headers on Merge
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Optional merged PR number to apply tokbench-result from"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: update-board-main
+  cancel-in-progress: false
+
+jobs:
+  update-board:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main (trusted base commit only)
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Apply PR tokbench-result to records.json (if present)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
+        run: |
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No PR number provided; skipping PR result ingestion."
+            exit 0
+          fi
+
+          gh pr view "$PR_NUMBER" --json body,author,files > "${RUNNER_TEMP}/pr_meta.json"
+          python3 - "${RUNNER_TEMP}/pr_meta.json" "${RUNNER_TEMP}/pr_body.txt" "${RUNNER_TEMP}/pr_files.txt" "${RUNNER_TEMP}/pr_author.txt" <<'PY'
+          import json, pathlib, sys
+          data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          pathlib.Path(sys.argv[2]).write_text(data.get("body") or "", encoding="utf-8")
+          files = [f["path"] for f in (data.get("files") or []) if isinstance(f, dict) and f.get("path")]
+          pathlib.Path(sys.argv[3]).write_text("\n".join(files) + "\n", encoding="utf-8")
+          author = (data.get("author") or {}).get("login") or ""
+          pathlib.Path(sys.argv[4]).write_text(author, encoding="utf-8")
+          PY
+
+          PR_AUTHOR="$(cat "${RUNNER_TEMP}/pr_author.txt")"
+          python3 scripts/update_records.py \
+            --from-pr-body "${RUNNER_TEMP}/pr_body.txt" \
+            --changed-files "${RUNNER_TEMP}/pr_files.txt" \
+            --pr-author "$PR_AUTHOR" \
+            --verification self_reported
+
+      - name: Regenerate amalgamated single-header dist/tokbench_*.h
+        run: python3 scripts/amalgamate.py
+
+      - name: Commit and push updated records.json / dist headers
+        env:
+          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
+        run: |
+          if [ -z "$(git status --porcelain records.json dist/)" ]; then
+            echo "No changes to records.json or dist/; nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add records.json dist/
+          if [ -n "$PR_NUMBER" ]; then
+            git commit -m "chore(board): sync records.json and dist headers from PR #${PR_NUMBER}"
+          else
+            git commit -m "chore(board): sync records.json and dist headers"
+          fi
+          git push origin main
