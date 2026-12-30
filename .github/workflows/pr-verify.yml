@@ -13,7 +13,7 @@ jobs:
     outputs:
       changed_kernels: ${{ steps.diff.outputs.kernels }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Enforce kernel-only PR paths
@@ -53,7 +53,7 @@ jobs:
             msvc_arch: x64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Setup MSVC Developer Environment (Windows)
         if: runner.os == 'Windows'

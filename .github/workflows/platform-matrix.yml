@@ -61,7 +61,7 @@ jobs:
             msvc_arch: arm64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust stable toolchain (Edition 2024)
         uses: dtolnay/rust-toolchain@stable

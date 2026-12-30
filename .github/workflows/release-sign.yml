@@ -30,7 +30,7 @@ jobs:
             ext: so
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build & Verify all Spec v1.0 Champion/Challenger Shared Libraries
         env:
           TOKBENCH_SIGNING_KEY_HEX: ${{ secrets.TOKBENCH_SIGNING_KEY_HEX }}
