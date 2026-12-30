@@ -1,4 +1,4 @@
-// tokbench-meta: target=generic_safe tier=safe model=antigravity-ai author=tokbench
+// tokbench-meta: target=generic arch=any requires=none tier=safe model=antigravity-ai author=tokbench
 #![forbid(unsafe_code)]
 
 #[inline(always)]

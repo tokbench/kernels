@@ -1,4 +1,4 @@
-// tokbench-meta: target=apple_m3_pro_arm64 tier=systems model=antigravity-ai author=tokbench
+// tokbench-meta: target=sku:apple_m3_pro_6p6e_arm64 arch=arm64 requires=none tier=systems model=antigravity-ai author=tokbench
 #include "tokbench_abi.h"
 #include <string.h>
 

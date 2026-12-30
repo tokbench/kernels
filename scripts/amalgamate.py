@@ -133,26 +133,34 @@ def namespace_kernel_source(src: str, abi_fn: str, variant_sym: str, prefix: str
         lines.append(ln)
     body = "\n".join(lines)
 
+    # Collect `#define`d helper macro names inside the variant so we can `#undef` them cleanly afterward
+    defined_macros: list[str] = []
+    for m in re.finditer(r"(?m)^[ \t]*#\s*define\s+([A-Z][A-Z0-9_]*)\b", body):
+        mac = m.group(1)
+        if mac not in defined_macros:
+            defined_macros.append(mac)
+
     # Collect internal `static` identifiers (functions and const tables) to avoid duplicate symbol clashes
     internal_syms: set[str] = set()
     for m in re.finditer(r"\bstatic\s+(?:inline\s+|const\s+)*[A-Za-z_][A-Za-z0-9_\s\*]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|\[|=)", body):
         sym = m.group(1)
-        if sym != abi_fn and not sym.startswith("__"):
+        if sym != abi_fn and not sym.startswith("__") and sym not in defined_macros:
             internal_syms.add(sym)
 
     for sym in sorted(internal_syms, key=len, reverse=True):
         body = re.sub(rf"\b{re.escape(sym)}\b", f"{prefix}{sym}", body)
 
-    # Rename ABI entry function and mark `static` (plus optional target attribute for x86 ISA)
+    # Rename ABI entry function(s) and mark `static` (plus optional target attribute for x86 ISA)
     attr_str = f"{target_attr} " if target_attr else ""
     body, n = re.subn(
-        rf"(?m)^([ \t]*)(?:PB_EXPORT\s+)?((?:size_t|int|void)\s+){re.escape(abi_fn)}(\s*\()",
+        rf"(?m)^([ \t]*)(?:(?:PB_EXPORT|[A-Z][A-Z0-9_]*_ATTR)\s+)*((?:size_t|int|void)\s+){re.escape(abi_fn)}(\s*\()",
         rf"\1static {attr_str}\2{variant_sym}\3",
         body,
-        count=1,
     )
     if n == 0:
         body = re.sub(rf"\b{re.escape(abi_fn)}\b", variant_sym, body)
+    if defined_macros:
+        body = body.rstrip() + "\n" + "\n".join(f"#undef {m}" for m in defined_macros)
     return body.strip()
 
 
@@ -310,12 +318,50 @@ def amalgamate_problem(problem: str, out_dir: Path, board_champs: dict[str, set[
     parts.append("#define TOKBENCH_TARGET_ATTR(x)")
     parts.append("#endif")
     parts.append("")
-    parts.append("#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))")
+    parts.append("#if defined(__x86_64__) || defined(_M_X64)")
+    parts.append("#if defined(_WIN32) || defined(_MSC_VER)")
+    parts.append("#include <intrin.h>")
+    parts.append('static TOKBENCH_TARGET_ATTR("xsave") unsigned long long tokbench_xgetbv0(void) {')
+    parts.append("    return _xgetbv(0);")
+    parts.append("}")
+    parts.append("static inline int tokbench_x86_has(const char *feat) {")
+    parts.append("    int r0[4] = {0, 0, 0, 0};")
+    parts.append("    __cpuid(r0, 0);")
+    parts.append("    int max_leaf = r0[0];")
+    parts.append("    if (max_leaf < 1) return 0;")
+    parts.append("    int r1[4] = {0, 0, 0, 0};")
+    parts.append("    __cpuid(r1, 1);")
+    parts.append("    int osxsave = (r1[2] & (1 << 27)) != 0;")
+    parts.append("    int avx = (r1[2] & (1 << 28)) != 0;")
+    parts.append("    unsigned long long xcr0 = (osxsave && avx) ? tokbench_xgetbv0() : 0ULL;")
+    parts.append("    int os_avx = osxsave && avx && ((xcr0 & 0x6ULL) == 0x6ULL);")
+    parts.append("    int os_avx512 = os_avx && ((xcr0 & 0xE6ULL) == 0xE6ULL);")
+    parts.append('    if (strcmp(feat, "sse4.2") == 0) return (r1[2] & (1 << 20)) != 0;')
+    parts.append('    if (strcmp(feat, "fma") == 0) return os_avx && ((r1[2] & (1 << 12)) != 0);')
+    parts.append("    if (max_leaf < 7) return 0;")
+    parts.append("    int r7[4] = {0, 0, 0, 0};")
+    parts.append("    __cpuidex(r7, 7, 0);")
+    parts.append('    if (strcmp(feat, "avx2") == 0) return os_avx && ((r7[1] & (1 << 5)) != 0);')
+    parts.append('    if (strcmp(feat, "bmi2") == 0) return (r7[1] & (1 << 8)) != 0;')
+    parts.append('    if (strcmp(feat, "avx512f") == 0) return os_avx512 && ((r7[1] & (1 << 16)) != 0);')
+    parts.append('    if (strcmp(feat, "avx512dq") == 0) return os_avx512 && ((r7[1] & (1 << 17)) != 0);')
+    parts.append('    if (strcmp(feat, "avx512cd") == 0) return os_avx512 && ((r7[1] & (1 << 28)) != 0);')
+    parts.append('    if (strcmp(feat, "avx512bw") == 0) return os_avx512 && ((r7[1] & (1 << 30)) != 0);')
+    parts.append('    if (strcmp(feat, "avx512vl") == 0) return os_avx512 && ((r7[1] & (1 << 31)) != 0);')
+    parts.append('    if (strcmp(feat, "avx512vbmi") == 0) return os_avx512 && ((r7[2] & (1 << 1)) != 0);')
+    parts.append('    if (strcmp(feat, "avx512vbmi2") == 0) return os_avx512 && ((r7[2] & (1 << 6)) != 0);')
+    parts.append('    if (strcmp(feat, "avx512vnni") == 0) return os_avx512 && ((r7[2] & (1 << 11)) != 0);')
+    parts.append("    return 0;")
+    parts.append("}")
+    parts.append("#elif defined(__GNUC__) || defined(__clang__)")
     parts.append("static inline int tokbench_x86_has(const char *feat) {")
     parts.append("    __builtin_cpu_init();")
     parts.append('    if (strcmp(feat, "avx512f") == 0) return __builtin_cpu_supports("avx512f");')
     parts.append('    if (strcmp(feat, "avx512bw") == 0) return __builtin_cpu_supports("avx512bw");')
+    parts.append('    if (strcmp(feat, "avx512dq") == 0) return __builtin_cpu_supports("avx512dq");')
+    parts.append('    if (strcmp(feat, "avx512cd") == 0) return __builtin_cpu_supports("avx512cd");')
     parts.append('    if (strcmp(feat, "avx512vl") == 0) return __builtin_cpu_supports("avx512vl");')
+    parts.append('    if (strcmp(feat, "avx512vbmi") == 0) return __builtin_cpu_supports("avx512vbmi");')
     parts.append('    if (strcmp(feat, "avx512vbmi2") == 0) return __builtin_cpu_supports("avx512vbmi2");')
     parts.append('    if (strcmp(feat, "avx512vnni") == 0) return __builtin_cpu_supports("avx512vnni");')
     parts.append('    if (strcmp(feat, "avx2") == 0) return __builtin_cpu_supports("avx2");')
@@ -324,6 +370,9 @@ def amalgamate_problem(problem: str, out_dir: Path, board_champs: dict[str, set[
     parts.append('    if (strcmp(feat, "sse4.2") == 0) return __builtin_cpu_supports("sse4.2");')
     parts.append("    return 0;")
     parts.append("}")
+    parts.append("#else")
+    parts.append("static inline int tokbench_x86_has(const char *feat) { (void)feat; return 0; }")
+    parts.append("#endif")
     parts.append("#endif")
     parts.append("")
 

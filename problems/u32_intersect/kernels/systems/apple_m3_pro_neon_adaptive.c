@@ -1,3 +1,4 @@
+// tokbench-meta: target=sku:apple_m3_pro_6p6e_arm64 arch=arm64 requires=neon tier=systems model=antigravity-ai author=tokbench
 #include "tokbench_abi.h"
 
 #if defined(__ARM_NEON)
