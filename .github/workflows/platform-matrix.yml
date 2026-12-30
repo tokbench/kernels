@@ -8,7 +8,6 @@ on:
       - "problems/**"
       - "dist/**"
       - "records.json"
-      - "scripts/amalgamate.py"
       - ".github/workflows/platform-matrix.yml"
   pull_request:
     branches: [main]
@@ -22,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TOKBENCH_CLI_TAG: cli-v0.1.3
+  TOKBENCH_CLI_TAG: cli-v0.1.4
 
 jobs:
   verify-matrix:
@@ -255,13 +254,14 @@ jobs:
 
           with tempfile.TemporaryDirectory(prefix="tb_dist_") as tmp:
               t = pathlib.Path(tmp)
-              # 1. Drift check: freshly amalgamated headers must match committed dist/ byte-for-byte
-              regen_dir = t / "regen"
-              subprocess.run([sys.executable, "scripts/amalgamate.py", "--out-dir", str(regen_dir)], check=True)
-              for prob, _ in problems:
-                  committed = (root / "dist" / f"tokbench_{prob}.h").read_text(encoding="utf-8").replace("\r\n", "\n")
-                  fresh = (regen_dir / f"tokbench_{prob}.h").read_text(encoding="utf-8").replace("\r\n", "\n")
-                  assert committed == fresh, f"dist/tokbench_{prob}.h is out of sync with scripts/amalgamate.py"
+              # 1. Drift check: committed dist/ headers must match `tokbench amalgamate` byte-for-byte
+              tokbench = shutil.which("tokbench") or "tokbench"
+              chk = subprocess.run([tokbench, "amalgamate", "--check"], capture_output=True, text=True)
+              if chk.stderr:
+                  print(chk.stderr, end="", flush=True)
+              if chk.returncode != 0:
+                  print(chk.stdout, file=sys.stderr)
+                  sys.exit(chk.returncode)
 
               # 2. Portable compile (NO -mavx2 / NO -march=native!) + Guard-Page verifier + active_variant check
               for prob, fn in problems:

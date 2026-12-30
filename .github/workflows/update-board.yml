@@ -19,6 +19,9 @@ concurrency:
   group: update-board-main
   cancel-in-progress: false
 
+env:
+  TOKBENCH_CLI_TAG: cli-v0.1.4
+
 jobs:
   update-board:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
@@ -58,8 +61,39 @@ jobs:
             --pr-author "$PR_AUTHOR" \
             --verification self_reported
 
+      - name: Download prebuilt tokbench CLI (${{ env.TOKBENCH_CLI_TAG }})
+        shell: python
+        run: |
+          import hashlib, os, pathlib, stat, tarfile, urllib.request
+
+          tag = os.environ["TOKBENCH_CLI_TAG"]
+          artifact = "tokbench-linux-x86_64.tar.gz"
+          base = f"https://github.com/tokbench/platform/releases/download/{tag}"
+
+          bin_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "tokbench-bin"
+          bin_dir.mkdir(parents=True, exist_ok=True)
+          archive_path = bin_dir / artifact
+          urllib.request.urlretrieve(f"{base}/{artifact}", archive_path)
+
+          sums_text = urllib.request.urlopen(f"{base}/SHA256SUMS.txt").read().decode("utf-8")
+          expected = next(
+              (line.split()[0] for line in sums_text.splitlines() if line.strip().endswith(f" {artifact}")),
+              None,
+          )
+          assert expected, f"Missing SHA256 entry for {artifact}"
+          actual = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+          assert actual == expected, f"SHA256 mismatch for {artifact}: {actual} != {expected}"
+
+          with tarfile.open(archive_path, "r:gz") as tf:
+              tf.extract("tokbench", bin_dir)
+          bin_path = bin_dir / "tokbench"
+          bin_path.chmod(bin_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+          with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as gp:
+              gp.write(f"{bin_dir}\n")
+          print(f"Installed {artifact} (sha256={actual[:16]}...) -> {bin_path}")
+
       - name: Regenerate amalgamated single-header dist/tokbench_*.h
-        run: python3 scripts/amalgamate.py
+        run: tokbench amalgamate
 
       - name: Commit and push updated records.json / dist headers
         env:
