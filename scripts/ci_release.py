@@ -80,7 +80,7 @@ def main() -> int:
                     "rust_safe_fastpath", "rust_safe_adaptive", "rust_safe_blocked4",
                     "rust_safe_std", "rust_safe_fastcopy",
                     "apple_m3_pro_neon_dual16", "apple_m3_pro_neon_branchless",
-                    "apple_m3_pro_neon_sdot8", "apple_m3_pro_neon_lookup",
+                    "apple_m3_pro_neon_sdot8", "apple_m3_pro_6p6e_arm64__neon_unroll64",
                     "apple_m3_pro_wildcopy",
                 },
                 "source_path": str(k.relative_to(ROOT)),

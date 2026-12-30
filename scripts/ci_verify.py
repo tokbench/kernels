@@ -69,7 +69,7 @@ def infer_problem_and_tier(path: Path) -> tuple[str, str]:
 
 def compile_and_run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
-    if res.returncode != 0 and "-mcpu=native" in cmd and "-mcpu=native" in res.stderr:
+    if res.returncode != 0 and "-mcpu=native" in cmd and ("-mcpu=" in res.stderr or "-mcpu=native" in res.stderr):
         cmd2 = ["-march=native" if c == "-mcpu=native" else c for c in cmd]
         res = subprocess.run(cmd2, cwd=cwd, capture_output=True, text=True)
     return res
@@ -148,12 +148,36 @@ def isa_flags_from_meta(meta: dict[str, str] | None) -> list[str]:
     return []
 
 
-def verify_one(kernel_path: Path, strict_meta: bool = False) -> dict:
+def host_arch() -> str:
+    m = platform.machine().lower()
+    if m in {"aarch64", "arm64"}:
+        return "arm64"
+    if m in {"x86_64", "amd64", "x64"}:
+        return "x86_64"
+    return m
+
+
+def verify_one(kernel_path: Path, strict_meta: bool = False, skip_incompatible_arch: bool = False) -> dict:
     prob, tier = infer_problem_and_tier(kernel_path)
     meta_errs = validate_tokbench_meta(kernel_path, tier, strict=strict_meta)
     if meta_errs:
         return {"ok": False, "kernel": str(kernel_path), "problem": prob, "tier": tier, "stage": "metadata_audit", "errors": meta_errs}
     meta = parse_tokbench_meta(kernel_path)
+    if skip_incompatible_arch and meta:
+        declared_arch = meta.get("arch", "any")
+        if declared_arch != "any" and declared_arch != host_arch():
+            # Still run static audit before skipping host-incompatible execution!
+            errs = static_audit_rust(kernel_path) if tier == "safe" else static_audit_c(kernel_path)
+            if errs:
+                return {"ok": False, "kernel": str(kernel_path), "problem": prob, "tier": tier, "stage": "static_audit", "errors": errs}
+            return {
+                "ok": True,
+                "skipped": True,
+                "problem": prob,
+                "tier": tier,
+                "kernel": kernel_path.name,
+                "reason": f"kernel arch={declared_arch} != host arch={host_arch()}",
+            }
     isa_flags = isa_flags_from_meta(meta)
     pdir = ROOT / "problems" / prob
     verifier_c = pdir / "verifier.c"
@@ -165,6 +189,7 @@ def verify_one(kernel_path: Path, strict_meta: bool = False) -> dict:
 
     is_win = platform.system().lower() == "windows"
     exe_ext = ".exe" if is_win else ""
+    cpu_flag = "-march=native" if host_arch() == "x86_64" else "-mcpu=native"
     math_libs = [] if is_win else ["-lm"]
     extra_defs = ["-D_CRT_SECURE_NO_WARNINGS"] if is_win else []
 
@@ -178,25 +203,27 @@ def verify_one(kernel_path: Path, strict_meta: bool = False) -> dict:
             san_bin = t / f"v_san{exe_ext}"
             opt_bin = t / f"v_opt{exe_ext}"
 
-            c1 = compile_and_run([
-                cc, "-std=c11", "-O1", "-g", "-mcpu=native", *isa_flags, *extra_defs,
-                "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
-                f"-I{CORE}", f"-I{pdir}", str(verifier_c), str(kernel_path), *math_libs, "-o", str(san_bin),
-            ])
-            if c1.returncode != 0 and is_win:
-                # On Windows runners without clang_rt.asan runtime libs, fall back to -O1 -g + VirtualProtect Guard Page
+            if is_win:
+                # On Windows, clang -fsanitize=address dynamically links clang_rt.asan_dynamic-*.dll (not on PATH);
+                # rely on -O1 -g + hardware VirtualProtect(PAGE_NOACCESS) guard pages + -O3 blind seeds.
                 c1 = compile_and_run([
-                    cc, "-std=c11", "-O1", "-g", "-mcpu=native", *isa_flags, *extra_defs,
+                    cc, "-std=c11", "-O1", "-g", cpu_flag, *isa_flags, *extra_defs,
+                    f"-I{CORE}", f"-I{pdir}", str(verifier_c), str(kernel_path), *math_libs, "-o", str(san_bin),
+                ])
+            else:
+                c1 = compile_and_run([
+                    cc, "-std=c11", "-O1", "-g", cpu_flag, *isa_flags, *extra_defs,
+                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
                     f"-I{CORE}", f"-I{pdir}", str(verifier_c), str(kernel_path), *math_libs, "-o", str(san_bin),
                 ])
             if c1.returncode != 0:
                 return {"ok": False, "kernel": str(kernel_path), "stage": "compile_san", "stderr": c1.stderr}
             r1 = subprocess.run([str(san_bin), seed1], capture_output=True, text=True, timeout=60)
             if r1.returncode != 0:
-                return {"ok": False, "kernel": str(kernel_path), "stage": "run_san", "stderr": r1.stderr or r1.stdout}
+                return {"ok": False, "kernel": str(kernel_path), "stage": "run_san", "stderr": r1.stderr or r1.stdout or f"exit code {r1.returncode}"}
 
             c2 = compile_and_run([
-                cc, "-std=c11", "-O3", "-mcpu=native", *isa_flags, *extra_defs,
+                cc, "-std=c11", "-O3", cpu_flag, *isa_flags, *extra_defs,
                 f"-I{CORE}", f"-I{pdir}", str(verifier_c), str(kernel_path), *math_libs, "-o", str(opt_bin),
             ])
             if c2.returncode != 0:
@@ -253,9 +280,9 @@ def verify_one(kernel_path: Path, strict_meta: bool = False) -> dict:
             return {"ok": False, "kernel": str(kernel_path), "tier": tier, "stage": "rustc_bridge", "stderr": rc2.stderr}
 
         # Step 3: Link against the exact same frozen C guard-page blind verifier
-        link_libs = ["-lws2_32", "-luserenv", "-lbcrypt", "-lntdll", "-ladvapi32"] if is_win else ["-lm", "-lpthread", "-ldl"]
+        link_libs = ["-lsynchronization", "-lws2_32", "-luserenv", "-lbcrypt", "-lntdll", "-ladvapi32", "-lkernel32"] if is_win else ["-lm", "-lpthread", "-ldl"]
         c3 = compile_and_run([
-            cc, "-std=c11", "-O2", "-mcpu=native", *extra_defs,
+            cc, "-std=c11", "-O2", cpu_flag, *extra_defs,
             f"-I{CORE}", f"-I{pdir}", str(verifier_c), str(alib), *link_libs, "-o", str(vbin),
         ])
         if c3.returncode != 0:
@@ -272,6 +299,11 @@ def verify_one(kernel_path: Path, strict_meta: bool = False) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description="TokBench V0/V1 Kernel Verifier")
     ap.add_argument("--strict-meta", action="store_true", help="Enforce v2 `// tokbench-meta:` header schema")
+    ap.add_argument(
+        "--skip-incompatible-arch",
+        action="store_true",
+        help="Static-audit and skip host execution when metadata `arch=` does not match this runner",
+    )
     ap.add_argument("kernels", nargs="*", help="Kernel paths to verify (defaults to all kernels)")
     args = ap.parse_args()
 
@@ -282,9 +314,9 @@ def main() -> int:
     results = []
     failed = 0
     for kp in targets:
-        res = verify_one(kp, strict_meta=args.strict_meta)
+        res = verify_one(kp, strict_meta=args.strict_meta, skip_incompatible_arch=args.skip_incompatible_arch)
         results.append(res)
-        status = "PASS" if res["ok"] else "FAIL"
+        status = "SKIP" if res.get("skipped") else ("PASS" if res["ok"] else "FAIL")
         print(f"[{status}] {res.get('problem','?'):16s} | {res.get('tier','?'):7s} | {kp.name}")
         if not res["ok"]:
             failed += 1

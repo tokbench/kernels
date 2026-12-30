@@ -1,6 +1,10 @@
 #ifndef TOKBENCH_BURST_HARNESS_H
 #define TOKBENCH_BURST_HARNESS_H
 
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>

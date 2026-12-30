@@ -1,3 +1,6 @@
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 /* Unified Interleaved ABABAB Head-to-Head Race Driver (Spec v1.0)
  * Loads two shared libraries (Champion A vs Challenger B) via dlopen, verifies
  * exact/numerical agreement on the canonical corpus, runs 24 interleaved ABABAB

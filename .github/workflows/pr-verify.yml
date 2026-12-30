@@ -41,13 +41,26 @@ jobs:
         include:
           - os: macos-15
             arch: arm64
+            msvc_arch: ""
           - os: ubuntu-latest
             arch: x86_64
+            msvc_arch: ""
           - os: ubuntu-24.04-arm
             arch: arm64
+            msvc_arch: ""
+          - os: windows-latest
+            arch: x86_64
+            msvc_arch: x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Run V0 (Static Audit + ASan/UBSan or Rust -F unsafe_code + Guard Page + Blind Seeds) & V1 (llvm-mca)
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Setup MSVC Developer Environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+      - name: Run V0 (Strict Meta + Static Audit + ASan/UBSan or Rust -F unsafe_code + Guard Page + Blind Seeds) & V1
+        shell: bash
         run: |
-          python3 scripts/ci_verify.py ${{ needs.path-guard.outputs.changed_kernels }}
+          python3 scripts/ci_verify.py --strict-meta --skip-incompatible-arch ${{ needs.path-guard.outputs.changed_kernels }}
