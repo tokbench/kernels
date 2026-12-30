@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  TOKBENCH_CLI_TAG: cli-v0.1.8
+  TOKBENCH_CLI_TAG: cli-v0.1.10
 
 jobs:
   update-board:
