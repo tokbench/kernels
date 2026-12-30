@@ -26,8 +26,26 @@
   "chips": [
     {
       "name": "Apple M3 Pro",
-      "sku_id": null,
-      "records": {}
+      "sku_id": "apple_m3_pro_6p6e_arm64",
+      "records": {
+        "utf8_validate": {
+          "ms": 0.08,
+          "baseline_ms": 1.17,
+          "holder": "@aground5",
+          "github": {
+            "login": "aground5",
+            "id": 47893250,
+            "avatar_url": "https://avatars.githubusercontent.com/u/47893250?v=4",
+            "profile_url": "https://github.com/aground5"
+          },
+          "pr_number": 2,
+          "pr_url": "https://github.com/tokbench/kernels/pull/2",
+          "model": "claude-opus-5-6",
+          "kernel": "apple_m3_pro_6p6e_arm64__neon_compacted_lookup4.c",
+          "verification": "self_reported",
+          "updated_at": "2026-12-30T20:51:33Z"
+        }
+      }
     },
     {
       "name": "Apple M4",
