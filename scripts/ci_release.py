@@ -60,6 +60,15 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     artifacts = []
 
+    board_champs = {"baseline"}
+    rec_path = ROOT / "records.json"
+    if rec_path.is_file():
+        doc = json.loads(rec_path.read_text(encoding="utf-8"))
+        for chip in doc.get("chips", []):
+            for rec in (chip.get("records") or {}).values():
+                if isinstance(rec, dict) and isinstance(rec.get("kernel"), str):
+                    board_champs.add(Path(rec["kernel"]).stem)
+
     for pdir in sorted((ROOT / "problems").iterdir()):
         if not (pdir / "spec.json").is_file():
             continue
@@ -77,14 +86,7 @@ def main() -> int:
                 "problem": prob,
                 "tier": tier,
                 "kernel_name": k.stem,
-                "champion": k.stem in {
-                    "baseline",
-                    "rust_safe_fastpath", "rust_safe_adaptive", "rust_safe_blocked4",
-                    "rust_safe_std", "rust_safe_fastcopy",
-                    "apple_m3_pro_neon_dual16", "apple_m3_pro_neon_branchless",
-                    "apple_m3_pro_neon_sdot4", "apple_m3_pro_6p6e_arm64__neon_unroll64",
-                    "apple_m3_pro_wildcopy",
-                },
+                "champion": k.stem in board_champs,
                 "source_path": str(k.relative_to(ROOT)),
                 "artifact": str(lib_path.relative_to(ROOT)),
                 "sha256": sha,

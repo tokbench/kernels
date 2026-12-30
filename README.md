@@ -12,25 +12,25 @@
 
 ---
 
-## Measured Speedups (Baseline `-O3` → SIMD Kernel)
+## Open Record Board (`Spec v1.0`)
 
-All numbers below are 24-pair interleaved `ABABAB` medians (`p50`) against the portable C11 `baseline.c` compiled with `-O3 -mcpu=native` / `-march=native` (`24/24` wins on every matchup):
+Every problem starts with a portable C11 `baseline.c` compiled with `-O3 -mcpu=native` / `-march=native`. All chip slots on [tokbench.app](https://tokbench.app) are **Open** — submit the first verified, promoted kernel for your CPU to claim the record!
 
-| Problem | Real-World Workload | Apple M3 Pro (`arm64` NEON/DotProd) | Linux x86_64 (`ubuntu-latest` AVX2) | Windows x86_64 (`windows-latest` AVX2) | macOS x86_64 (`macos-26-intel` AVX2) |
-| :--- | :--- | ---: | ---: | ---: | ---: |
-| `utf8_validate` | 2 MB chunked multilingual UTF-8 | `1.26` → **`0.13 ms`** (**9.5×**) | `1.32` → **`0.149 ms`** (**8.9×**) | `1.76` → **`0.195 ms`** (**9.5×**) | `2.53` → **`0.361 ms`** (**7.0×**) |
-| `q4_gemv` | 4096×4096 `Q4_0 × Q8_0` GEMV | `1.62` → **`0.32 ms`** (**5.1×**) | `1.20` → **`0.532 ms`** (**2.2×**) | `1.92` → **`0.935 ms`** (**2.1×**) | `2.82` → **`1.670 ms`** (**1.7×**) |
-| `lz4_block_decode` | 2 MB multi-regime LZ4 block decode | `1.16` → **`0.41 ms`** (**2.8×**) | `1.24` → **`0.538 ms`** (**2.3×**) | `1.66` → **`0.723 ms`** (**2.3×**) | `2.60` → **`1.104 ms`** (**2.4×**) |
-| `varint_decode` | 500K unsigned LEB128 varints | `2.27` → **`0.68 ms`** (**3.3×**) | `2.72` → **`0.658 ms`** (**4.2×**) | `3.58` → **`0.849 ms`** (**4.2×**) | `3.97` → **`1.039 ms`** (**3.8×**) |
-| `u32_intersect` | 4-regime dense, skewed & sparse `u32` sets | `1.90` → **`0.58 ms`** (**3.3×**) | `2.00` → **`0.846 ms`** (**2.3×**) | `2.42` → **`1.090 ms`** (**2.3×**) | `2.96` → **`1.595 ms`** (**1.9×**) |
+| Problem | Real-World Workload | Baseline | Status |
+| :--- | :--- | :--- | :--- |
+| `utf8_validate` | 2 MB chunked multilingual UTF-8 | [`baseline.c`](./problems/utf8_validate/kernels/baseline.c) | **Open** |
+| `q4_gemv` | 4096×4096 `Q4_0 × Q8_0` GEMV | [`baseline.c`](./problems/q4_gemv/kernels/baseline.c) | **Open** |
+| `lz4_block_decode` | 2 MB multi-regime LZ4 block decode | [`baseline.c`](./problems/lz4_block_decode/kernels/baseline.c) | **Open** |
+| `varint_decode` | 500K unsigned LEB128 varints | [`baseline.c`](./problems/varint_decode/kernels/baseline.c) | **Open** |
+| `u32_intersect` | 4-regime dense, skewed & sparse `u32` sets | [`baseline.c`](./problems/u32_intersect/kernels/baseline.c) | **Open** |
 
 ---
 
 ## Use Directly: Drop-In Single Headers (`dist/`)
 
-Every Spec v1.0 problem ships as an stb-style single header under [`dist/`](./dist) embedding **3-way runtime CPU dispatch** (`arm64` NEON/DotProd + `x86_64` AVX2 + portable C11 `generic`).
+Every Spec v1.0 problem ships as an stb-style single header under [`dist/`](./dist) with runtime CPU dispatch. As per-CPU champion kernels merge into `main`, `update-board.yml` automatically amalgamates them alongside the portable C11 `generic` fallback.
 
-Compile **without** `-mavx2` or `-march=native` — runtime `CPUID`/`XGETBV` selects the fastest safe variant on the host CPU (Linux GCC/Clang, macOS Clang, Windows Clang/MSVC) and falls back cleanly on older CPUs:
+Compile **without** `-mavx2` or `-march=native` — runtime `CPUID`/`XGETBV` selects the fastest safe variant available on the host CPU (Linux GCC/Clang, macOS Clang, Windows Clang/MSVC) and falls back cleanly on older CPUs:
 
 ```c
 // In exactly ONE .c or .cpp translation unit:
@@ -44,11 +44,11 @@ int check(const uint8_t *buf, size_t len) {
 
 | Single Header | Entry Function | Embedded Variants |
 | :--- | :--- | :--- |
-| [`dist/tokbench_utf8_validate.h`](./dist/tokbench_utf8_validate.h) | `pb_utf8_validate` | `arm64_neon`, `x86_64_avx2`, `generic` |
-| [`dist/tokbench_q4_gemv.h`](./dist/tokbench_q4_gemv.h) | `pb_q4_gemv` | `arm64_dotprod_neon`, `x86_64_avx2`, `generic` |
-| [`dist/tokbench_lz4_block_decode.h`](./dist/tokbench_lz4_block_decode.h) | `pb_lz4_block_decode` | `arm64_base`, `x86_64_avx2`, `generic` |
-| [`dist/tokbench_varint_decode.h`](./dist/tokbench_varint_decode.h) | `pb_varint_decode` | `arm64_neon`, `x86_64_avx2`, `generic` |
-| [`dist/tokbench_u32_intersect.h`](./dist/tokbench_u32_intersect.h) | `pb_u32_intersect` | `arm64_neon`, `x86_64_avx2`, `generic` |
+| [`dist/tokbench_utf8_validate.h`](./dist/tokbench_utf8_validate.h) | `pb_utf8_validate` | `generic` *(open for SIMD champions)* |
+| [`dist/tokbench_q4_gemv.h`](./dist/tokbench_q4_gemv.h) | `pb_q4_gemv` | `generic` *(open for SIMD champions)* |
+| [`dist/tokbench_lz4_block_decode.h`](./dist/tokbench_lz4_block_decode.h) | `pb_lz4_block_decode` | `generic` *(open for SIMD champions)* |
+| [`dist/tokbench_varint_decode.h`](./dist/tokbench_varint_decode.h) | `pb_varint_decode` | `generic` *(open for SIMD champions)* |
+| [`dist/tokbench_u32_intersect.h`](./dist/tokbench_u32_intersect.h) | `pb_u32_intersect` | `generic` *(open for SIMD champions)* |
 
 Inspect the active runtime implementation via `pb_<fn>_active_variant()`. Regenerate all headers from champion sources via `python3 scripts/amalgamate.py`.
 
@@ -72,7 +72,7 @@ tokbench probe
 tokbench champion utf8_validate
 
 # 3. Scaffold a kernel with canonical filename & line-1 `// tokbench-meta:` header
-tokbench new utf8_validate my_strategy --model claude-4 --author @yourhandle
+tokbench new utf8_validate my_strategy --model <your-model-slug> --author @yourhandle
 
 # 4. Edit only the algorithm body, then run strict V0 + V1 verification
 tokbench verify --strict-meta problems/utf8_validate/kernels/systems/<generated_file>.c
@@ -109,7 +109,7 @@ tokbench check-pr
 Kernels declare a canonical line-1 metadata header generated by `tokbench new`:
 
 ```c
-// tokbench-meta: target=sku:apple_m3_pro_6p6e_arm64 arch=arm64 requires=neon tier=systems model=gemini-3 author=tokbench
+// tokbench-meta: target=sku:apple_m3_pro_6p6e_arm64 arch=arm64 requires=neon tier=systems model=<your-model-slug> author=@yourhandle
 ```
 
 - **Target inheritance chain** (most specific wins): `sku:<exact_chip>` → `microarch:<family>` → `isa:<isa_bundle>` → `generic`
