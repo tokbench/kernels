@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TOKBENCH_CLI_TAG: cli-v0.1.4
+  TOKBENCH_CLI_TAG: cli-v0.1.5
 
 jobs:
   path-guard:
