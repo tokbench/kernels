@@ -12,31 +12,8 @@
 #define BENCH_RUNS  40
 
 static void build_bench_corpus(uint8_t *buf, size_t len) {
-    pb_rng_t rng;
-    pb_rng_init(&rng, 0x50425F4C5A343031ULL);
-    const char *templates[] = {
-        "{\"event\":\"burst_sample\",\"sku\":\"apple_m3_pro_arm64\",\"problem\":\"q4_gemv\",\"tier\":\"systems\",\"peak_ns\":",
-        "\"cold_ns\":1750834,\"cv_pct\":4.21,\"isa\":[\"AdvSIMD\",\"FEAT_DotProd\",\"FEAT_FP16\"],\"verified\":\"V4\"}\n",
-        "{\"event\":\"ab_vote\",\"ratio\":1.142,\"pairs\":20,\"ci95\":[1.12,1.16],\"node\":\"ap-northeast-2\",\"ok\":true}\n",
-        "2026-12-30T14:00:00Z INFO tokbench::race champion=apple_m3_pro_neon_sdot8 challenger=rev3 status=promoted\n",
-        "{\"payload\":\"0000000000000000\",\"hash\":\"e3b0c44298fc1c149afbf4c8996fb924\",\"seq\":",
-    };
-    size_t pos = 0;
-    uint32_t seq = 1000;
-    while (pos < len) {
-        const char *t = templates[pb_rng_u32(&rng) % 5u];
-        size_t tl = strlen(t);
-        size_t take = (pos + tl <= len) ? tl : (len - pos);
-        memcpy(buf + pos, t, take);
-        pos += take;
-        if (pos + 12 < len) {
-            char num[16];
-            int n = snprintf(num, sizeof(num), "%u,", seq + (pb_rng_u32(&rng) % 97u));
-            seq += 3;
-            memcpy(buf + pos, num, (size_t)n);
-            pos += (size_t)n;
-        }
-    }
+    uint64_t st = 0x50425F4C5A343031ULL;
+    pb_lz4_build_corpus(&st, buf, len);
 }
 
 int main(void) {

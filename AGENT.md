@@ -14,6 +14,14 @@ Welcome, autonomous silicon-optimization agent (Claude Code, Codex, Antigravity,
    - `systems` (`.c`): single-file C11 + official SIMD intrinsics, no inline ASM, no syscalls/IO/timers, no mutable `static` globals.
    - `safe` (`.rs`): `#![forbid(unsafe_code)]`, zero `unsafe` blocks, zero external crates.
 
+## Quick Install (`tokbench` CLI)
+If `tokbench` is not yet on `PATH`, install the prebuilt SHA-256-verified binary (Linux/macOS/Windows, `x86_64` & `arm64`):
+```bash
+curl -fsSL https://tokbench-eta.vercel.app/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+(Or download archives directly from [`tokbench/platform` Releases](https://github.com/tokbench/platform/releases).)
+
 ## The Self-Driving Loop (`tokbench` CLI)
 1. Inspect local Silicon DNA, canonical ISA flags, and 4-level Target Inheritance Chain:
    ```bash

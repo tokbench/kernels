@@ -264,20 +264,8 @@ int main(int argc, char **argv) {
         fn_lz4_t fb = (fn_lz4_t)must_sym(libB, "pb_lz4_block_decode");
         const size_t RAW = 2u*1024u*1024u;
         uint8_t *raw=(uint8_t*)malloc(RAW), *comp=(uint8_t*)malloc(RAW+RAW/16+1024), *da=(uint8_t*)malloc(RAW), *db=(uint8_t*)malloc(RAW);
-        pb_rng_t rng; pb_rng_init(&rng, pb_runtime_entropy_u64(0x50425F4C5A343031ULL));
-        const char *tpls[] = {
-            "{\"event\":\"burst_sample\",\"sku\":\"apple_m3_pro_arm64\",\"problem\":\"q4_gemv\",\"tier\":\"systems\",\"peak_ns\":",
-            "\"cold_ns\":1750834,\"cv_pct\":4.21,\"isa\":[\"AdvSIMD\",\"FEAT_DotProd\",\"FEAT_FP16\"],\"verified\":\"V4\"}\n",
-            "{\"event\":\"ab_vote\",\"ratio\":1.142,\"pairs\":20,\"ci95\":[1.12,1.16],\"node\":\"ap-northeast-2\",\"ok\":true}\n",
-            "2026-12-30T14:00:00Z INFO tokbench::race champion=apple_m3_pro_neon_sdot8 challenger=rev3 status=promoted\n",
-            "{\"payload\":\"0000000000000000\",\"hash\":\"e3b0c44298fc1c149afbf4c8996fb924\",\"seq\":",
-        };
-        size_t pos=0; uint32_t seq=1000;
-        while (pos < RAW) {
-            const char *t = tpls[pb_rng_u32(&rng)%5u]; size_t tl=strlen(t), take=(pos+tl<=RAW)?tl:(RAW-pos);
-            memcpy(raw+pos, t, take); pos+=take;
-            if (pos+12<RAW) { char num[16]; int n=snprintf(num,sizeof(num),"%u,",seq+(pb_rng_u32(&rng)%97u)); seq+=3; memcpy(raw+pos,num,(size_t)n); pos+=(size_t)n; }
-        }
+        uint64_t lz4_seed = pb_runtime_entropy_u64(0x50425F4C5A343031ULL);
+        pb_lz4_build_corpus(&lz4_seed, raw, RAW);
         size_t clen = pb_lz4_block_encode_ref(raw, RAW, comp, RAW+RAW/16+1024);
         size_t ra = fa(comp, clen, da, RAW), rb = fb(comp, clen, db, RAW);
         if (ra != RAW || rb != RAW || memcmp(da, db, RAW) != 0) { fprintf(stderr, "RACE ABORT: lz4 mismatch\n"); return 1; }
