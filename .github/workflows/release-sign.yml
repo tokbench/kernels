@@ -32,7 +32,7 @@ jobs:
           PEAKBENCH_SIGNING_KEY_HEX: ${{ secrets.PEAKBENCH_SIGNING_KEY_HEX }}
         run: |
           python3 scripts/ci_release.py --target "${{ matrix.target_id }}" --ext "${{ matrix.ext }}"
-      - name: Notify BenchMaxxing Platform Webhook (V4 Lab Results + Signed Manifest)
+      - name: Notify TokBench Platform Webhook (V4 Lab Results + Signed Manifest)
         if: env.PLATFORM_WEBHOOK_URL != ''
         env:
           PLATFORM_WEBHOOK_URL: ${{ secrets.PLATFORM_WEBHOOK_URL }}

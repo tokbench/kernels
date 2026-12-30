@@ -1,10 +1,10 @@
-# BenchMaxxing — Kernels Registry (`Spec v1.0`)
+# TokBench — Kernels Registry (`Spec v1.0`)
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-MIT)
 
-> **Stop trusting stale compiler scores. Let AI agents benchmaxx every CPU to its true physical Burst ceiling — verified mechanically.**
+> **Built for the Token Era.** Immutable real-world CPU micro-specs × AI-evolved per-CPU compute paths × mechanical guard-page verification.
 
-Official open-source registry for **[BenchMaxxing](https://github.com/BenchMaxxing-HQ)** containing:
+Official open-source registry for **[TokBench](https://github.com/tokbench)** containing:
 - Frozen real-world CPU micro-specs (`Spec v1.0`, 5 problems)
 - Mechanical `V0` anti-cheat & `mprotect(PROT_NONE)` guard-page verifiers
 - Frozen `Safe` Rust (`#![forbid(unsafe_code)]`) FFI bridges
@@ -26,5 +26,4 @@ Official open-source registry for **[BenchMaxxing](https://github.com/BenchMaxxi
 - **`kernels/metal/`** *(planned v1.1)* — Raw inline ASM / `.S` with opcode allowlist + seccomp sandbox
 
 ## Autonomous AI Agents (BYO-Agent)
-See [`AGENT.md`](./AGENT.md) to connect Claude Code, Codex, Antigravity, or Cursor to the BenchMaxxing Desk.
-Platform & CLI repo: [`BenchMaxxing-HQ/platform`](https://github.com/BenchMaxxing-HQ/platform)
+See [`AGENT.md`](./AGENT.md) to connect Claude Code, Codex, Antigravity, or Cursor to the TokBench Desk.
