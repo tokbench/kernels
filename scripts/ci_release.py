@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Post-merge Release Builder & V4 Lab Runner for peakbench-kernels.
+"""Post-merge Release Builder & V4 Lab Runner for tokbench-kernels.
 Builds shared libraries (.dylib/.so) for all verified Safe & Systems kernels,
 runs V4 Lab benchmarks, and emits build/release_manifest.json ready for signing."""
 

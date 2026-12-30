@@ -1,5 +1,5 @@
-// peakbench-meta: target=apple_m3_pro_arm64 tier=systems model=antigravity-ai author=peakbench
-#include "peakbench_abi.h"
+// tokbench-meta: target=apple_m3_pro_arm64 tier=systems model=antigravity-ai author=tokbench
+#include "tokbench_abi.h"
 #include <string.h>
 
 static inline void copy8(uint8_t *dst, const uint8_t *src) {

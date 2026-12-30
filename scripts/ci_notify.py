@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Signed HMAC-SHA256 webhook notifier from peakbench-kernels CI to peakbench-platform."""
+"""Signed HMAC-SHA256 webhook notifier from tokbench-kernels CI to tokbench-platform."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def main() -> int:
     req = urllib.request.Request(
         url,
         data=payload,
-        headers={"Content-Type": "application/json", "X-PeakBench-Signature-256": sig},
+        headers={"Content-Type": "application/json", "X-TokBench-Signature-256": sig},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=20) as resp:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone V0 (Correctness + Guard Page + Safe Rust) & V1 (llvm-mca) verifier for peakbench-kernels CI."""
+"""Standalone V0 (Correctness + Guard Page + Safe Rust) & V1 (llvm-mca) verifier for tokbench-kernels CI."""
 
 from __future__ import annotations
 

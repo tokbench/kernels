@@ -1,4 +1,4 @@
-#include "peakbench_abi.h"
+#include "tokbench_abi.h"
 #include "burst_harness.h"
 #include "verifier_common.h"
 #include "reference.h"

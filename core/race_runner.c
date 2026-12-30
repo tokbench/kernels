@@ -3,7 +3,7 @@
  * exact/numerical agreement on the canonical corpus, runs 24 interleaved ABABAB
  * pairs on a P-core, and prints JSON stats + 95% bootstrap CI.
  */
-#include "peakbench_abi.h"
+#include "tokbench_abi.h"
 #include "burst_harness.h"
 #include "verifier_common.h"
 
@@ -212,7 +212,7 @@ int main(int argc, char **argv) {
             "{\"event\":\"burst_sample\",\"sku\":\"apple_m3_pro_arm64\",\"problem\":\"q4_gemv\",\"tier\":\"systems\",\"peak_ns\":",
             "\"cold_ns\":1750834,\"cv_pct\":4.21,\"isa\":[\"AdvSIMD\",\"FEAT_DotProd\",\"FEAT_FP16\"],\"verified\":\"V4\"}\n",
             "{\"event\":\"ab_vote\",\"ratio\":1.142,\"pairs\":20,\"ci95\":[1.12,1.16],\"node\":\"ap-northeast-2\",\"ok\":true}\n",
-            "2026-12-30T14:00:00Z INFO peakbench::race champion=apple_m3_pro_neon_sdot8 challenger=rev3 status=promoted\n",
+            "2026-12-30T14:00:00Z INFO tokbench::race champion=apple_m3_pro_neon_sdot8 challenger=rev3 status=promoted\n",
             "{\"payload\":\"0000000000000000\",\"hash\":\"e3b0c44298fc1c149afbf4c8996fb924\",\"seq\":",
         };
         size_t pos=0; uint32_t seq=1000;

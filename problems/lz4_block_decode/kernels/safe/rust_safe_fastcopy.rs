@@ -1,4 +1,4 @@
-// peakbench-meta: target=generic_safe tier=safe model=antigravity-ai author=peakbench
+// tokbench-meta: target=generic_safe tier=safe model=antigravity-ai author=tokbench
 #![forbid(unsafe_code)]
 
 /// Safe Rust raw LZ4 block decoder with fast slice copies & overlapping match support (zero unsafe).

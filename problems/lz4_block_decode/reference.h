@@ -1,7 +1,7 @@
 #ifndef PB_LZ4_REFERENCE_H
 #define PB_LZ4_REFERENCE_H
 
-#include "peakbench_abi.h"
+#include "tokbench_abi.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>

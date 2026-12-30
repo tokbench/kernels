@@ -1,4 +1,4 @@
-#include "peakbench_abi.h"
+#include "tokbench_abi.h"
 #include <string.h>
 
 size_t pb_lz4_block_decode(

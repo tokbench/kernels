@@ -1,5 +1,5 @@
-// peakbench-meta: target=apple_m3_pro_arm64 tier=systems model=antigravity-ai author=peakbench
-#include "peakbench_abi.h"
+// tokbench-meta: target=apple_m3_pro_arm64 tier=systems model=antigravity-ai author=tokbench
+#include "tokbench_abi.h"
 
 #if defined(__ARM_NEON)
 #include <arm_neon.h>

@@ -1,5 +1,5 @@
-#ifndef PEAKBENCH_VERIFIER_COMMON_H
-#define PEAKBENCH_VERIFIER_COMMON_H
+#ifndef TOKBENCH_VERIFIER_COMMON_H
+#define TOKBENCH_VERIFIER_COMMON_H
 
 #include <stdint.h>
 #include <stdio.h>
@@ -81,4 +81,4 @@ static inline void pb_free_guarded(pb_guarded_buf_t *g) {
     }
 }
 
-#endif /* PEAKBENCH_VERIFIER_COMMON_H */
+#endif /* TOKBENCH_VERIFIER_COMMON_H */

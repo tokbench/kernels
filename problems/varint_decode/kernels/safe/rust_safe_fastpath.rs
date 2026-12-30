@@ -1,4 +1,4 @@
-// peakbench-meta: target=generic_safe tier=safe model=antigravity-ai author=peakbench
+// tokbench-meta: target=generic_safe tier=safe model=antigravity-ai author=tokbench
 #![forbid(unsafe_code)]
 
 /// Safe Rust unrolled fast-path LEB128 decoder (zero unsafe).

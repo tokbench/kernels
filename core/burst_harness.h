@@ -1,5 +1,5 @@
-#ifndef PEAKBENCH_BURST_HARNESS_H
-#define PEAKBENCH_BURST_HARNESS_H
+#ifndef TOKBENCH_BURST_HARNESS_H
+#define TOKBENCH_BURST_HARNESS_H
 
 #include <math.h>
 #include <stdint.h>
@@ -163,4 +163,4 @@ static inline pb_race_stats_t pb_compute_race_stats(
 static volatile uint64_t pb_sink_u64 = 0;
 static inline void pb_escape(uint64_t val) { pb_sink_u64 ^= val; }
 
-#endif /* PEAKBENCH_BURST_HARNESS_H */
+#endif /* TOKBENCH_BURST_HARNESS_H */

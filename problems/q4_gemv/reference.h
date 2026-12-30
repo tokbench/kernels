@@ -1,7 +1,7 @@
 #ifndef PB_Q4_GEMV_REFERENCE_H
 #define PB_Q4_GEMV_REFERENCE_H
 
-#include "peakbench_abi.h"
+#include "tokbench_abi.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>

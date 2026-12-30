@@ -1,10 +1,10 @@
-#ifndef PEAKBENCH_ABI_H
-#define PEAKBENCH_ABI_H
+#ifndef TOKBENCH_ABI_H
+#define TOKBENCH_ABI_H
 
 #include <stddef.h>
 #include <stdint.h>
 
-#define PEAKBENCH_ABI_VERSION 1
+#define TOKBENCH_ABI_VERSION 1
 
 #if defined(_WIN32)
 #define PB_EXPORT __declspec(dllexport)
@@ -120,4 +120,4 @@ PB_EXPORT size_t pb_lz4_block_decode(
 }
 #endif
 
-#endif /* PEAKBENCH_ABI_H */
+#endif /* TOKBENCH_ABI_H */

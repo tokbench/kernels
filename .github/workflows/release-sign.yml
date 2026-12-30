@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build & Verify all Spec v1.0 Champion/Challenger Shared Libraries
         env:
-          PEAKBENCH_SIGNING_KEY_HEX: ${{ secrets.PEAKBENCH_SIGNING_KEY_HEX }}
+          TOKBENCH_SIGNING_KEY_HEX: ${{ secrets.TOKBENCH_SIGNING_KEY_HEX }}
         run: |
           python3 scripts/ci_release.py --target "${{ matrix.target_id }}" --ext "${{ matrix.ext }}"
       - name: Notify TokBench Platform Webhook (V4 Lab Results + Signed Manifest)

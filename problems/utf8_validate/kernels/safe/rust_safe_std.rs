@@ -1,4 +1,4 @@
-// peakbench-meta: target=generic_safe tier=safe model=antigravity-ai author=peakbench
+// tokbench-meta: target=generic_safe tier=safe model=antigravity-ai author=tokbench
 #![forbid(unsafe_code)]
 
 /// Safe Rust UTF-8 validator: uses SWAR 8-byte ASCII chunk skipping + std::str::from_utf8!

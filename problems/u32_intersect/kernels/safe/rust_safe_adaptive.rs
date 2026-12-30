@@ -1,4 +1,4 @@
-// peakbench-meta: target=generic_safe tier=safe model=antigravity-ai author=peakbench
+// tokbench-meta: target=generic_safe tier=safe model=antigravity-ai author=tokbench
 #![forbid(unsafe_code)]
 
 #[inline(always)]
