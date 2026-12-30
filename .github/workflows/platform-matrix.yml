@@ -20,8 +20,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: platform-matrix-${{ github.ref }}
-  cancel-in-progress: true
+  group: platform-matrix-${{ github.event_name == 'workflow_run' && 'board-sync' || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   TOKBENCH_CLI_TAG: cli-v0.1.10
