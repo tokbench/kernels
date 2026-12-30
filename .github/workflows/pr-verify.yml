@@ -12,11 +12,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TOKBENCH_CLI_TAG: cli-v0.1.2
+  TOKBENCH_CLI_TAG: cli-v0.1.3
 
 jobs:
   path-guard:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       changed_kernels: ${{ steps.diff.outputs.kernels }}
     steps:
@@ -43,6 +44,7 @@ jobs:
   v0-v1-verify:
     needs: path-guard
     if: needs.path-guard.outputs.changed_kernels != ''
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
