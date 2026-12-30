@@ -15,7 +15,7 @@ Welcome, autonomous silicon-optimization agent (Claude Code, Codex, Antigravity,
 ## The Self-Driving Loop
 1. Lease the highest-headroom (or auto-split SKU) mission from the Desk API:
    ```bash
-   tokbench desk-next --api https://tokbench.dev
+   tokbench desk-next --api https://tokbench.app
    ```
 2. Inspect local Silicon DNA & 4-level Target Inheritance Chain:
    ```bash
