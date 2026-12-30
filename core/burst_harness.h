@@ -8,7 +8,12 @@
 #include <string.h>
 #include <time.h>
 
-#if defined(__APPLE__)
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
 #include <pthread/qos.h>
 #include <unistd.h>
 #else
@@ -22,7 +27,15 @@ static inline void pb_pin_pcore(void) {
 }
 
 static inline uint64_t pb_now_ns(void) {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    LARGE_INTEGER freq, ctr;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&ctr);
+    uint64_t f = (uint64_t)freq.QuadPart;
+    uint64_t c = (uint64_t)ctr.QuadPart;
+    if (f == 0) return 0;
+    return (c / f) * 1000000000ULL + ((c % f) * 1000000000ULL) / f;
+#elif defined(__APPLE__)
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #else
     struct timespec ts;
@@ -32,10 +45,14 @@ static inline uint64_t pb_now_ns(void) {
 }
 
 static inline void pb_sleep_ms(uint32_t ms) {
+#if defined(_WIN32)
+    Sleep((DWORD)ms);
+#else
     struct timespec req;
     req.tv_sec = ms / 1000;
     req.tv_nsec = (long)(ms % 1000) * 1000000L;
     nanosleep(&req, NULL);
+#endif
 }
 
 static inline int pb_cmp_u64(const void *a, const void *b) {

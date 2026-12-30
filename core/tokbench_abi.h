@@ -42,10 +42,19 @@ PB_EXPORT size_t pb_u32_intersect(
  * ============================================================================ */
 #define PB_Q4_BLOCK_SIZE 32
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma pack(push, 1)
+typedef struct {
+    uint16_t d_f16;
+    uint8_t  qs[PB_Q4_BLOCK_SIZE / 2];
+} pb_q4_0_block_t;
+#pragma pack(pop)
+#else
 typedef struct __attribute__((packed)) {
     uint16_t d_f16;
     uint8_t  qs[PB_Q4_BLOCK_SIZE / 2];
 } pb_q4_0_block_t;
+#endif
 
 typedef struct {
     float  d;

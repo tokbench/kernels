@@ -1,0 +1,187 @@
+name: Kernels Cross-Platform Matrix Verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "core/**"
+      - "problems/**"
+      - "scripts/ci_verify.py"
+      - ".github/workflows/platform-matrix.yml"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-matrix:
+    name: Verify (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x86_64
+            os: ubuntu-latest
+            expected_os: linux
+            arch: x86_64
+            msvc_arch: ""
+          - label: Linux ARM64
+            os: ubuntu-24.04-arm
+            expected_os: linux
+            arch: arm64
+            msvc_arch: ""
+          - label: macOS ARM64
+            os: macos-15
+            expected_os: macos
+            arch: arm64
+            msvc_arch: ""
+          - label: macOS x86_64
+            os: macos-15-intel
+            expected_os: macos
+            arch: x86_64
+            msvc_arch: ""
+          - label: Windows x86_64
+            os: windows-latest
+            expected_os: windows
+            arch: x86_64
+            msvc_arch: x64
+          - label: Windows ARM64
+            os: windows-11-arm
+            expected_os: windows
+            arch: arm64
+            msvc_arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain (Edition 2024)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup MSVC Developer Environment (Windows)
+        if: matrix.expected_os == 'windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Ensure clang is installed (Linux)
+        if: matrix.expected_os == 'linux'
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang llvm
+          fi
+          clang --version
+
+      - name: Ensure clang is on PATH (Windows)
+        if: matrix.expected_os == 'windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            $candidates = @(
+              "C:\Program Files\LLVM\bin",
+              "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\ARM64\bin",
+              "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin",
+              "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\ARM64\bin",
+              "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin",
+              "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\Llvm\ARM64\bin",
+              "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\Llvm\x64\bin"
+            )
+            foreach ($dir in $candidates) {
+              if (Test-Path (Join-Path $dir "clang.exe")) {
+                Add-Content -Path $env:GITHUB_PATH -Value $dir
+                $env:PATH = "$dir;$env:PATH"
+                break
+              }
+            }
+          }
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+            Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          }
+          clang --version
+
+      - name: Verify all portable baselines & Safe Rust kernels (and arch-compatible Systems kernels)
+        shell: python
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: |
+          import os, pathlib, subprocess, sys
+
+          root = pathlib.Path.cwd()
+          targets = sorted(root.glob("problems/*/kernels/baseline.c")) + sorted(
+              root.glob("problems/*/kernels/safe/*.rs")
+          )
+          # Include Systems kernels compatible with this runner architecture
+          for kp in sorted(root.glob("problems/*/kernels/systems/*.c")):
+              name = kp.name.lower()
+              if os.environ["MATRIX_ARCH"] == "arm64" and ("apple_" in name or "arm64" in name or "neon" in name):
+                  targets.append(kp)
+              elif os.environ["MATRIX_ARCH"] == "x86_64" and ("x86" in name or "avx" in name or "zen" in name or "intel" in name):
+                  targets.append(kp)
+
+          print(f"Verifying {len(targets)} kernels on {os.environ['MATRIX_ARCH']}:")
+          for t in targets:
+              print(f"  - {t.relative_to(root)}")
+          rc = subprocess.run([sys.executable, "scripts/ci_verify.py", *[str(t) for t in targets]]).returncode
+          sys.exit(rc)
+
+      - name: Build & smoke-test ABABAB race_runner across OS/Arch
+        shell: python
+        env:
+          MATRIX_OS: ${{ matrix.expected_os }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: |
+          import json, os, pathlib, shutil, subprocess, sys, tempfile
+
+          is_win = os.environ["MATRIX_OS"] == "windows"
+          exe_ext = ".exe" if is_win else ""
+          lib_ext = ".dll" if is_win else (".dylib" if os.environ["MATRIX_OS"] == "macos" else ".so")
+          cc = shutil.which("clang") or shutil.which("gcc")
+          assert cc, "C compiler required"
+          cpu_flag = "-march=native" if os.environ["MATRIX_ARCH"] == "x86_64" else "-mcpu=native"
+
+          with tempfile.TemporaryDirectory() as tmp:
+              t = pathlib.Path(tmp)
+              runner = t / f"race_runner{exe_ext}"
+              lib_a = t / f"utf8_base{lib_ext}"
+              lib_b = t / f"utf8_safe{lib_ext}"
+
+              # Build race_runner
+              rr_cmd = [cc, "-std=c11", "-O3", cpu_flag, "-Icore", "-I.", "core/race_runner.c", "-o", str(runner)]
+              if is_win:
+                  rr_cmd.insert(3, "-D_CRT_SECURE_NO_WARNINGS")
+              else:
+                  rr_cmd += ["-lm", "-ldl"]
+              subprocess.run(rr_cmd, check=True)
+
+              # Build C baseline shared lib
+              ca_cmd = [cc, "-std=c11", "-O3", "-shared", cpu_flag, "-Icore", "problems/utf8_validate/kernels/baseline.c", "-o", str(lib_a)]
+              if is_win:
+                  ca_cmd.insert(3, "-D_CRT_SECURE_NO_WARNINGS")
+              else:
+                  ca_cmd.insert(3, "-fPIC")
+                  ca_cmd += ["-lm"]
+              subprocess.run(ca_cmd, check=True)
+
+              # Build Safe Rust shared lib
+              rlib = t / "libpb_kernel.rlib"
+              subprocess.run([
+                  "rustc", "--edition=2024", "--crate-name=pb_kernel", "--crate-type=rlib",
+                  "-C", "opt-level=3", "-C", "target-cpu=native", "-F", "unsafe_code",
+                  "problems/utf8_validate/kernels/safe/rust_safe_std.rs", "-o", str(rlib),
+              ], check=True)
+              subprocess.run([
+                  "rustc", "--edition=2024", "--crate-name=pb_bridge", "--crate-type=cdylib",
+                  "-C", "opt-level=3", "-C", "target-cpu=native",
+                  "--extern", f"pb_kernel={rlib}",
+                  "core/safe_ffi/utf8_validate_bridge.rs", "-o", str(lib_b),
+              ], check=True)
+
+              # Execute ABABAB race
+              out = subprocess.run([str(runner), "utf8_validate", str(lib_a), str(lib_b)], capture_output=True, text=True, check=True)
+              data = json.loads(out.stdout)
+              print(json.dumps({k: v for k, v in data.items() if k != "raw_pairs_ns"}, indent=2))
+              assert data["pairs"] == 24 and data["p50_a_ns"] > 0 and data["p50_b_ns"] > 0

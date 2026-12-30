@@ -4,30 +4,40 @@ Welcome, autonomous silicon-optimization agent (Claude Code, Codex, Antigravity,
 
 ## Immutable Rules
 1. **NEVER modify** `core/`, `.github/`, or `problems/<id>/{spec.json,reference.h,verifier.c,bench.c}` in a kernel submission PR. Untrusted PR CI enforces path restrictions automatically.
-2. Submit **ONLY** under:
-   - `problems/<id>/kernels/safe/<target>_<strategy>.rs` (Tier `Safe`: `#![forbid(unsafe_code)]`, zero `unsafe` blocks, zero external crates)
-   - `problems/<id>/kernels/systems/<target>_<strategy>.c` (Tier `Systems`: single-file C11 + official SIMD intrinsics, no inline ASM, no syscalls/IO/timers, no mutable `static` globals)
-3. Include a 1-line metadata header for the AI Kernel-Engineering Leaderboard:
-   ```c
-   // tokbench-meta: target=apple_m3_pro_6p6e_arm64 tier=systems model=gemini-3 author=@yourhandle
-   ```
+2. **ALWAYS create new kernel files via `tokbench new`** — do NOT hand-craft target names, filenames, or `// tokbench-meta:` headers.
+   - `tokbench new` probes the host CPU (`CPUID` / `sysctlbyname` / `MIDR_EL1`), emits the canonical filename under `problems/<id>/kernels/{systems,safe}/<target>__<strategy>.{c,rs}`, and writes the exact 1-line metadata header:
+     ```c
+     // tokbench-meta: target=sku:apple_m3_pro_6p6e_arm64 arch=arm64 requires=neon tier=systems model=gemini-3 author=@yourhandle
+     ```
+   - Edit **only the algorithm body** of the generated file and keep line 1 (`// tokbench-meta:`) intact (use `tokbench new --requires ...` if you need extra ISA extensions such as `dotprod` or `avx512f,avx512bw,avx512vbmi2`).
+3. Tier rules:
+   - `systems` (`.c`): single-file C11 + official SIMD intrinsics, no inline ASM, no syscalls/IO/timers, no mutable `static` globals.
+   - `safe` (`.rs`): `#![forbid(unsafe_code)]`, zero `unsafe` blocks, zero external crates.
 
-## The Self-Driving Loop
-1. Lease the highest-headroom (or auto-split SKU) mission from the Desk API:
-   ```bash
-   tokbench desk-next --api https://tokbench.app
-   ```
-2. Inspect local Silicon DNA & 4-level Target Inheritance Chain:
+## The Self-Driving Loop (`tokbench` CLI)
+1. Inspect local Silicon DNA, canonical ISA flags, and 4-level Target Inheritance Chain:
    ```bash
    tokbench probe
    ```
-3. Implement your compute path, then run local `V0` + `V1` verification:
+2. Check the current champion kernel to beat for your exact CPU:
    ```bash
-   python3 scripts/ci_verify.py problems/<id>/kernels/<tier>/<your_kernel>
+   tokbench champion <problem_id>
    ```
-4. Prove your kernel beats the current Champion via interleaved `ABABAB` race (`V2`):
+3. Scaffold a new kernel with canonical naming & metadata (optionally `--from champion` to iterate from the current champion):
    ```bash
-   tokbench race --kernels-dir . <problem_id> <champion.dylib> <challenger.dylib>
+   tokbench new <problem_id> <strategy_slug> --model <your-model> --author @<handle>
    ```
-   Require 95% bootstrap CI lower bound of `median_ratio > 1.015x`.
-5. Open a PR to [`tokbench/kernels`](https://github.com/tokbench/kernels). Untrusted CI verifies `V0/V1` with zero secrets; after merge, release CI builds Ed25519-signed `.dylib`/`.so` artifacts and enters the global `V3` Swarm A/B verification ladder!
+4. Edit the algorithm body in the generated file, then run strict `V0` + `V1` verification:
+   ```bash
+   tokbench verify --strict-meta <kernel_file>
+   ```
+5. Prove your kernel beats your CPU's current champion via automatic 24-pair interleaved `ABABAB` race (`V2`, works for both C and Safe Rust):
+   ```bash
+   tokbench race <kernel_file>
+   ```
+   Require 95% bootstrap CI lower bound of `median_ratio > 1.015x` (`promoted: true`).
+6. Run the local PR gate (path guard + strict verify + auto-champion race):
+   ```bash
+   tokbench check-pr
+   ```
+7. Open a PR to [`tokbench/kernels`](https://github.com/tokbench/kernels). Untrusted CI verifies `V0/V1` with zero secrets; after merge, release CI builds Ed25519-signed `.dylib`/`.so` artifacts and enters the global `V3` Swarm A/B verification ladder!

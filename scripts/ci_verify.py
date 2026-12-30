@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import platform
 import re
 import secrets
 import shutil
@@ -73,8 +75,86 @@ def compile_and_run(cmd: list[str], cwd: Path | None = None) -> subprocess.Compl
     return res
 
 
-def verify_one(kernel_path: Path) -> dict:
+def parse_tokbench_meta(path: Path) -> dict[str, str] | None:
+    for line in path.read_text(encoding="utf-8").splitlines()[:5]:
+        st = line.strip()
+        if st.startswith("// tokbench-meta:") or st.startswith("//tokbench-meta:"):
+            rest = st.split(":", 1)[1].strip()
+            kv: dict[str, str] = {}
+            for tok in rest.split():
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    kv[k.strip().lower()] = v.strip()
+            return kv
+    return None
+
+
+def validate_tokbench_meta(path: Path, tier: str, strict: bool) -> list[str]:
+    if path.name == "baseline.c":
+        return []
+    meta = parse_tokbench_meta(path)
+    errs: list[str] = []
+    expected_ext = ".rs" if tier == "safe" else ".c"
+    if not re.fullmatch(r"[a-z0-9_]+" + re.escape(expected_ext), path.name):
+        errs.append(f"Filename `{path.name}` must match `^[a-z0-9_]+{expected_ext}$`")
+    if not strict:
+        return errs
+    if meta is None:
+        errs.append("Missing `// tokbench-meta:` header on line 1 (create kernels via `tokbench new`)")
+        return errs
+    if meta.get("tier") != tier:
+        errs.append(f"Metadata `tier={meta.get('tier')}` does not match directory tier `{tier}`")
+    target = meta.get("target", "")
+    if not (target == "generic" or target.startswith(("sku:", "microarch:", "isa:"))):
+        errs.append(f"Metadata `target={target}` must be `generic` or prefixed with `sku:`, `microarch:`, or `isa:`")
+    arch = meta.get("arch", "")
+    if arch not in {"arm64", "x86_64", "riscv64", "powerpc64", "s390x", "any"}:
+        errs.append(f"Metadata `arch={arch}` must be `arm64`, `x86_64`, `riscv64`, `powerpc64`, `s390x`, or `any`")
+    if "requires" not in meta:
+        errs.append("Metadata must declare `requires=...` (or `requires=none`)")
+    if not meta.get("model") or meta.get("model") == "<your-model>":
+        errs.append("Metadata `model` must be non-empty")
+    if not meta.get("author") or meta.get("author") in {"@<handle>", "@yourhandle"}:
+        errs.append("Metadata `author` must be a concrete handle")
+    return errs
+
+
+def isa_flags_from_meta(meta: dict[str, str] | None) -> list[str]:
+    if not meta:
+        return []
+    arch = meta.get("arch", "")
+    reqs = [r.strip().lower() for r in meta.get("requires", "").split(",") if r.strip() and r.strip().lower() != "none"]
+    if arch == "x86_64":
+        x86_map = {
+            "sse4_2": "-msse4.2", "popcnt": "-mpopcnt", "aes": "-maes",
+            "pclmulqdq": "-mpclmul", "sha": "-msha", "avx": "-mavx",
+            "avx2": "-mavx2", "fma": "-mfma", "bmi1": "-mbmi", "bmi2": "-mbmi2",
+            "avx_vnni": "-mavxvnni", "avx512f": "-mavx512f", "avx512bw": "-mavx512bw",
+            "avx512cd": "-mavx512cd", "avx512dq": "-mavx512dq", "avx512vl": "-mavx512vl",
+            "avx512vnni": "-mavx512vnni", "avx512vbmi": "-mavx512vbmi",
+            "avx512vbmi2": "-mavx512vbmi2", "avx512vpopcntdq": "-mavx512vpopcntdq",
+            "avx512bf16": "-mavx512bf16",
+        }
+        return [x86_map[r] for r in reqs if r in x86_map]
+    if arch == "arm64" and platform.system().lower() != "darwin":
+        arm_map = {
+            "fp16": "fp16", "dotprod": "dotprod", "i8mm": "i8mm", "bf16": "bf16",
+            "sve": "sve", "sve2": "sve2", "sme": "sme", "sme2": "sme2",
+            "crc32": "crc", "aes": "crypto", "pmull": "crypto", "sha3": "sha3",
+        }
+        exts = sorted({arm_map[r] for r in reqs if r in arm_map})
+        if exts:
+            return [f"-march=armv8.2-a+{'+'.join(exts)}"]
+    return []
+
+
+def verify_one(kernel_path: Path, strict_meta: bool = False) -> dict:
     prob, tier = infer_problem_and_tier(kernel_path)
+    meta_errs = validate_tokbench_meta(kernel_path, tier, strict=strict_meta)
+    if meta_errs:
+        return {"ok": False, "kernel": str(kernel_path), "problem": prob, "tier": tier, "stage": "metadata_audit", "errors": meta_errs}
+    meta = parse_tokbench_meta(kernel_path)
+    isa_flags = isa_flags_from_meta(meta)
     pdir = ROOT / "problems" / prob
     verifier_c = pdir / "verifier.c"
     seed1 = f"{secrets.randbits(64):016x}"
@@ -83,6 +163,11 @@ def verify_one(kernel_path: Path) -> dict:
     if not cc:
         raise RuntimeError("clang or gcc required")
 
+    is_win = platform.system().lower() == "windows"
+    exe_ext = ".exe" if is_win else ""
+    math_libs = [] if is_win else ["-lm"]
+    extra_defs = ["-D_CRT_SECURE_NO_WARNINGS"] if is_win else []
+
     if tier == "systems":
         errs = static_audit_c(kernel_path)
         if errs:
@@ -90,14 +175,20 @@ def verify_one(kernel_path: Path) -> dict:
 
         with tempfile.TemporaryDirectory(prefix="pb_ci_c_") as tmp:
             t = Path(tmp)
-            san_bin = t / "v_san"
-            opt_bin = t / "v_opt"
+            san_bin = t / f"v_san{exe_ext}"
+            opt_bin = t / f"v_opt{exe_ext}"
 
             c1 = compile_and_run([
-                cc, "-std=c11", "-O1", "-g", "-mcpu=native",
+                cc, "-std=c11", "-O1", "-g", "-mcpu=native", *isa_flags, *extra_defs,
                 "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
-                f"-I{CORE}", f"-I{pdir}", str(verifier_c), str(kernel_path), "-lm", "-o", str(san_bin),
+                f"-I{CORE}", f"-I{pdir}", str(verifier_c), str(kernel_path), *math_libs, "-o", str(san_bin),
             ])
+            if c1.returncode != 0 and is_win:
+                # On Windows runners without clang_rt.asan runtime libs, fall back to -O1 -g + VirtualProtect Guard Page
+                c1 = compile_and_run([
+                    cc, "-std=c11", "-O1", "-g", "-mcpu=native", *isa_flags, *extra_defs,
+                    f"-I{CORE}", f"-I{pdir}", str(verifier_c), str(kernel_path), *math_libs, "-o", str(san_bin),
+                ])
             if c1.returncode != 0:
                 return {"ok": False, "kernel": str(kernel_path), "stage": "compile_san", "stderr": c1.stderr}
             r1 = subprocess.run([str(san_bin), seed1], capture_output=True, text=True, timeout=60)
@@ -105,8 +196,8 @@ def verify_one(kernel_path: Path) -> dict:
                 return {"ok": False, "kernel": str(kernel_path), "stage": "run_san", "stderr": r1.stderr or r1.stdout}
 
             c2 = compile_and_run([
-                cc, "-std=c11", "-O3", "-mcpu=native",
-                f"-I{CORE}", f"-I{pdir}", str(verifier_c), str(kernel_path), "-lm", "-o", str(opt_bin),
+                cc, "-std=c11", "-O3", "-mcpu=native", *isa_flags, *extra_defs,
+                f"-I{CORE}", f"-I{pdir}", str(verifier_c), str(kernel_path), *math_libs, "-o", str(opt_bin),
             ])
             if c2.returncode != 0:
                 return {"ok": False, "kernel": str(kernel_path), "stage": "compile_opt", "stderr": c2.stderr}
@@ -140,8 +231,8 @@ def verify_one(kernel_path: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix="pb_ci_rs_") as tmp:
         t = Path(tmp)
         rlib = t / "libpb_kernel.rlib"
-        alib = t / "libpb_bridge.a"
-        vbin = t / "v_rs"
+        alib = t / ("pb_bridge.lib" if is_win else "libpb_bridge.a")
+        vbin = t / f"v_rs{exe_ext}"
 
         # Step 1: Compile submitted kernel with compiler-enforced `-F unsafe_code` (cannot be bypassed!)
         rc1 = subprocess.run([
@@ -162,9 +253,10 @@ def verify_one(kernel_path: Path) -> dict:
             return {"ok": False, "kernel": str(kernel_path), "tier": tier, "stage": "rustc_bridge", "stderr": rc2.stderr}
 
         # Step 3: Link against the exact same frozen C guard-page blind verifier
+        link_libs = ["-lws2_32", "-luserenv", "-lbcrypt", "-lntdll", "-ladvapi32"] if is_win else ["-lm", "-lpthread", "-ldl"]
         c3 = compile_and_run([
-            cc, "-std=c11", "-O2", "-mcpu=native",
-            f"-I{CORE}", f"-I{pdir}", str(verifier_c), str(alib), "-lm", "-lpthread", "-ldl", "-o", str(vbin),
+            cc, "-std=c11", "-O2", "-mcpu=native", *extra_defs,
+            f"-I{CORE}", f"-I{pdir}", str(verifier_c), str(alib), *link_libs, "-o", str(vbin),
         ])
         if c3.returncode != 0:
             return {"ok": False, "kernel": str(kernel_path), "tier": tier, "stage": "link_verifier", "stderr": c3.stderr}
@@ -178,14 +270,19 @@ def verify_one(kernel_path: Path) -> dict:
 
 
 def main() -> int:
-    targets = [Path(a) for a in sys.argv[1:]]
+    ap = argparse.ArgumentParser(description="TokBench V0/V1 Kernel Verifier")
+    ap.add_argument("--strict-meta", action="store_true", help="Enforce v2 `// tokbench-meta:` header schema")
+    ap.add_argument("kernels", nargs="*", help="Kernel paths to verify (defaults to all kernels)")
+    args = ap.parse_args()
+
+    targets = [Path(a) for a in args.kernels]
     if not targets:
         # Default: verify every kernel in the repo
         targets = sorted((ROOT / "problems").rglob("kernels/**/*.c")) + sorted((ROOT / "problems").rglob("kernels/**/*.rs"))
     results = []
     failed = 0
     for kp in targets:
-        res = verify_one(kp)
+        res = verify_one(kp, strict_meta=args.strict_meta)
         results.append(res)
         status = "PASS" if res["ok"] else "FAIL"
         print(f"[{status}] {res.get('problem','?'):16s} | {res.get('tier','?'):7s} | {kp.name}")

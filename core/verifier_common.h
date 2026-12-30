@@ -5,8 +5,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 typedef struct { uint64_t state; } pb_rng_t;
 
@@ -44,9 +52,32 @@ typedef struct {
 static inline pb_guarded_buf_t pb_alloc_guarded(size_t size, size_t align) {
     pb_guarded_buf_t g;
     memset(&g, 0, sizeof(g));
+    if (align == 0) align = 1;
+
+#if defined(_WIN32)
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    size_t page_sz = (si.dwPageSize > 0) ? (size_t)si.dwPageSize : 4096;
+
+    size_t data_pages = (size + align + page_sz - 1) / page_sz;
+    if (data_pages == 0) data_pages = 1;
+    size_t data_bytes = data_pages * page_sz;
+    size_t total_len  = data_bytes + page_sz;
+
+    void *base = VirtualAlloc(NULL, total_len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!base) {
+        fprintf(stderr, "FATAL: VirtualAlloc failed (%zu bytes)\n", size);
+        exit(2);
+    }
+    DWORD old_prot = 0;
+    if (!VirtualProtect((uint8_t *)base + data_bytes, page_sz, PAGE_NOACCESS, &old_prot)) {
+        fprintf(stderr, "FATAL: VirtualProtect guard page failed\n");
+        VirtualFree(base, 0, MEM_RELEASE);
+        exit(2);
+    }
+#else
     long page_sz_l = sysconf(_SC_PAGESIZE);
     size_t page_sz = (page_sz_l > 0) ? (size_t)page_sz_l : 16384;
-    if (align == 0) align = 1;
 
     size_t data_pages = (size + align + page_sz - 1) / page_sz;
     if (data_pages == 0) data_pages = 1;
@@ -63,6 +94,8 @@ static inline pb_guarded_buf_t pb_alloc_guarded(size_t size, size_t align) {
         fprintf(stderr, "FATAL: mprotect guard page failed\n");
         exit(2);
     }
+#endif
+
     memset(base, 0xA5, data_bytes);
     uintptr_t guard_addr = (uintptr_t)((uint8_t *)base + data_bytes);
     uintptr_t start_addr = (guard_addr - size) & ~(uintptr_t)(align - 1);
@@ -76,7 +109,11 @@ static inline pb_guarded_buf_t pb_alloc_guarded(size_t size, size_t align) {
 
 static inline void pb_free_guarded(pb_guarded_buf_t *g) {
     if (g && g->base) {
+#if defined(_WIN32)
+        VirtualFree(g->base, 0, MEM_RELEASE);
+#else
         munmap(g->base, g->map_len);
+#endif
         memset(g, 0, sizeof(*g));
     }
 }

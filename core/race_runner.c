@@ -13,7 +13,29 @@
 #include "problems/utf8_validate/reference.h"
 #include "problems/lz4_block_decode/reference.h"
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <malloc.h>
+typedef HMODULE pb_lib_t;
+static inline pb_lib_t pb_dlopen(const char *path) { return LoadLibraryA(path); }
+static inline void *pb_dlsym(pb_lib_t lib, const char *sym) { return (void *)(uintptr_t)GetProcAddress(lib, sym); }
+static inline void pb_dlclose(pb_lib_t lib) { if (lib) FreeLibrary(lib); }
+static inline const char *pb_dlerror(void) { return "LoadLibraryA/GetProcAddress failed"; }
+static inline void *pb_aligned_alloc64(size_t bytes) { return _aligned_malloc(bytes, 64); }
+static inline void pb_aligned_free64(void *p) { _aligned_free(p); }
+#else
 #include <dlfcn.h>
+typedef void *pb_lib_t;
+static inline pb_lib_t pb_dlopen(const char *path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
+static inline void *pb_dlsym(pb_lib_t lib, const char *sym) { return dlsym(lib, sym); }
+static inline void pb_dlclose(pb_lib_t lib) { if (lib) dlclose(lib); }
+static inline const char *pb_dlerror(void) { const char *e = dlerror(); return e ? e : "unknown"; }
+static inline void *pb_aligned_alloc64(size_t bytes) { void *p = NULL; if (posix_memalign(&p, 64, bytes) != 0) return NULL; return p; }
+static inline void pb_aligned_free64(void *p) { free(p); }
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,10 +50,10 @@ typedef void   (*fn_q4_t)(const pb_q4_0_block_t *, const pb_q8_0_block_t *, floa
 typedef int    (*fn_utf8_t)(const uint8_t *, size_t);
 typedef size_t (*fn_lz4_t)(const uint8_t *, size_t, uint8_t *, size_t);
 
-static void *must_sym(void *lib, const char *sym) {
-    void *p = dlsym(lib, sym);
+static void *must_sym(pb_lib_t lib, const char *sym) {
+    void *p = pb_dlsym(lib, sym);
     if (!p) {
-        fprintf(stderr, "FATAL: symbol `%s` not found: %s\n", sym, dlerror());
+        fprintf(stderr, "FATAL: symbol `%s` not found: %s\n", sym, pb_dlerror());
         exit(2);
     }
     return p;
@@ -83,10 +105,10 @@ int main(int argc, char **argv) {
     pb_pin_pcore();
 
     const char *prob = argv[1];
-    void *libA = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);
-    void *libB = dlopen(argv[3], RTLD_NOW | RTLD_LOCAL);
+    pb_lib_t libA = pb_dlopen(argv[2]);
+    pb_lib_t libB = pb_dlopen(argv[3]);
     if (!libA || !libB) {
-        fprintf(stderr, "FATAL: dlopen failed: %s\n", dlerror());
+        fprintf(stderr, "FATAL: dlopen failed: %s\n", pb_dlerror());
         return 2;
     }
 
@@ -156,11 +178,10 @@ int main(int argc, char **argv) {
         fn_q4_t fa = (fn_q4_t)must_sym(libA, "pb_q4_gemv");
         fn_q4_t fb = (fn_q4_t)must_sym(libB, "pb_q4_gemv");
         const size_t rows = 4096, cols = 4096, nb = cols / 32;
-        pb_q4_0_block_t *w = NULL; pb_q8_0_block_t *x = NULL; float *ya = NULL, *yb = NULL;
-        posix_memalign((void**)&w, 64, rows*nb*sizeof(pb_q4_0_block_t));
-        posix_memalign((void**)&x, 64, nb*sizeof(pb_q8_0_block_t));
-        posix_memalign((void**)&ya, 64, rows*sizeof(float));
-        posix_memalign((void**)&yb, 64, rows*sizeof(float));
+        pb_q4_0_block_t *w = (pb_q4_0_block_t *)pb_aligned_alloc64(rows*nb*sizeof(pb_q4_0_block_t));
+        pb_q8_0_block_t *x = (pb_q8_0_block_t *)pb_aligned_alloc64(nb*sizeof(pb_q8_0_block_t));
+        float *ya = (float *)pb_aligned_alloc64(rows*sizeof(float));
+        float *yb = (float *)pb_aligned_alloc64(rows*sizeof(float));
         pb_rng_t rng; pb_rng_init(&rng, 0x50425F5134473031ULL);
         for (size_t b=0;b<rows*nb;b++) { w[b].d_f16=pb_fp32_to_fp16((float)((pb_rng_f64(&rng)*2.0-1.0)*0.12)); for (int j=0;j<16;j++) w[b].qs[j]=(uint8_t)pb_rng_u32(&rng); }
         for (size_t b=0;b<nb;b++) { x[b].d=(float)((pb_rng_f64(&rng)*2.0-1.0)*0.2); for (int j=0;j<32;j++) x[b].qs[j]=(int8_t)((int32_t)(pb_rng_u32(&rng)%255u)-127); }
@@ -177,7 +198,7 @@ int main(int argc, char **argv) {
             }
             pb_escape((uint64_t)(ya[i]*1000.0f) ^ (uint64_t)(yb[i]*1000.0f));
         }
-        free(w); free(x); free(ya); free(yb);
+        pb_aligned_free64(w); pb_aligned_free64(x); pb_aligned_free64(ya); pb_aligned_free64(yb);
     } else if (strcmp(prob, "utf8_validate") == 0) {
         fn_utf8_t fa = (fn_utf8_t)must_sym(libA, "pb_utf8_validate");
         fn_utf8_t fb = (fn_utf8_t)must_sym(libB, "pb_utf8_validate");
@@ -241,7 +262,7 @@ int main(int argc, char **argv) {
     }
 
     emit_race_json(prob, a_ns, b_ns, RACE_PAIRS);
-    dlclose(libA);
-    dlclose(libB);
+    pb_dlclose(libA);
+    pb_dlclose(libB);
     return 0;
 }
