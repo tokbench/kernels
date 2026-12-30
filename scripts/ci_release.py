@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -20,9 +21,10 @@ CORE = ROOT / "core"
 def build_shared_lib(prob: str, kernel: Path, out_lib: Path) -> None:
     cc = shutil.which("clang") or shutil.which("gcc")
     if kernel.suffix == ".c":
-        cmd = [cc, "-std=c11", "-O3", "-fPIC", "-shared", "-mcpu=native", f"-I{CORE}", str(kernel), "-lm", "-o", str(out_lib)]
+        cpu_flag = "-march=native" if platform.machine().lower() in {"x86_64", "amd64"} else "-mcpu=native"
+        cmd = [cc, "-std=c11", "-O3", "-fPIC", "-shared", cpu_flag, f"-I{CORE}", str(kernel), "-lm", "-o", str(out_lib)]
         r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode != 0 and "-mcpu=native" in r.stderr:
+        if r.returncode != 0 and "-mcpu=" in r.stderr:
             cmd = ["-march=native" if c == "-mcpu=native" else c for c in cmd]
             r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
