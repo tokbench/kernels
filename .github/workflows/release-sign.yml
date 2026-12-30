@@ -1,0 +1,41 @@
+name: Post-Merge Signed Artifact Release & V4 Lab Verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "problems/*/kernels/**"
+
+permissions:
+  contents: write
+
+jobs:
+  build-sign-v4:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target_id: apple_silicon_arm64
+            ext: dylib
+          - os: ubuntu-latest
+            target_id: linux_x86_64
+            ext: so
+          - os: ubuntu-24.04-arm
+            target_id: linux_arm64
+            ext: so
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build & Verify all Spec v1.0 Champion/Challenger Shared Libraries
+        env:
+          PEAKBENCH_SIGNING_KEY_HEX: ${{ secrets.PEAKBENCH_SIGNING_KEY_HEX }}
+        run: |
+          python3 scripts/ci_release.py --target "${{ matrix.target_id }}" --ext "${{ matrix.ext }}"
+      - name: Notify BenchMaxxing Platform Webhook (V4 Lab Results + Signed Manifest)
+        if: env.PLATFORM_WEBHOOK_URL != ''
+        env:
+          PLATFORM_WEBHOOK_URL: ${{ secrets.PLATFORM_WEBHOOK_URL }}
+          PLATFORM_WEBHOOK_SECRET: ${{ secrets.PLATFORM_WEBHOOK_SECRET }}
+        run: |
+          python3 scripts/ci_notify.py build/release_manifest.json

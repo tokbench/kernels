@@ -1,0 +1,17 @@
+{
+  "id": "u32_intersect",
+  "version": "1.0",
+  "title": "Sorted uint32 Set Intersection",
+  "domain": "Search Engine / Database / Graph",
+  "real_world_usage": "Lucene/Elasticsearch posting lists, DuckDB/PostgreSQL bitmap & index joins, graph triangle counting",
+  "bottleneck_target": "Branch prediction, conditional execution (csel/cmov), SIMD vector compare & adaptive galloping",
+  "abi_function": "pb_u32_intersect",
+  "verification_mode": "bit_exact_guard_page",
+  "primary_metric": {
+    "key": "peak_melems_s",
+    "label": "Composite Peak Throughput",
+    "unit": "Melems/s",
+    "higher_is_better": true
+  },
+  "summary": "Intersect strictly increasing uint32 arrays across 3 real-world regimes: balanced dense (25% overlap), skewed 1:64 posting lists, and balanced sparse (1% overlap)."
+}

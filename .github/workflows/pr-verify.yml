@@ -1,0 +1,53 @@
+name: PR Kernel Verification (V0 + V1, Untrusted / Zero Secrets)
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  path-guard:
+    runs-on: ubuntu-latest
+    outputs:
+      changed_kernels: ${{ steps.diff.outputs.kernels }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Enforce kernel-only PR paths
+        id: diff
+        run: |
+          CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
+          echo "Changed files:"
+          echo "$CHANGED"
+          KERNELS=""
+          for f in $CHANGED; do
+            if [[ ! "$f" =~ ^problems/(varint_decode|u32_intersect|q4_gemv|utf8_validate|lz4_block_decode)/kernels/(safe|systems)/[a-z0-9_]+\.(c|rs)$ ]]; then
+              echo "::error::Untrusted PR may only add/edit files under problems/<id>/kernels/{safe,systems}/"
+              exit 1
+            fi
+            KERNELS="$KERNELS $f"
+          done
+          echo "kernels=$KERNELS" >> "$GITHUB_OUTPUT"
+
+  v0-v1-verify:
+    needs: path-guard
+    if: needs.path-guard.outputs.changed_kernels != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: ubuntu-latest
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run V0 (Static Audit + ASan/UBSan or Rust -F unsafe_code + Guard Page + Blind Seeds) & V1 (llvm-mca)
+        run: |
+          python3 scripts/ci_verify.py ${{ needs.path-guard.outputs.changed_kernels }}

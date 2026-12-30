@@ -1,0 +1,8 @@
+# Frozen specs, ABI, verifiers, and CI workflows require maintainer review.
+/core/ @aground5
+/.github/ @aground5
+/problems/*/spec.json @aground5
+/problems/*/reference.h @aground5
+/problems/*/verifier.c @aground5
+/problems/*/bench.c @aground5
+/problems/*/kernels/baseline.c @aground5

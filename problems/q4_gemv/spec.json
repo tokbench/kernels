@@ -1,0 +1,17 @@
+{
+  "id": "q4_gemv",
+  "version": "1.0",
+  "title": "Q4_0 x Q8_0 Quantized GEMV (LLM Token Decode)",
+  "domain": "Local AI / LLM Inference",
+  "real_world_usage": "llama.cpp, Ollama, MLX single-token autoregressive LLM decode (4096x4096 projection layer)",
+  "bottleneck_target": "4-bit nibble unpack, SDOT/I8MM/AVX-VNNI dot-product units, register blocking & unified memory bandwidth",
+  "abi_function": "pb_q4_gemv",
+  "verification_mode": "exact_inner_dot_fp64_ref_guard_page",
+  "primary_metric": {
+    "key": "peak_gb_s_1t",
+    "label": "1T Peak Bandwidth",
+    "unit": "GB/s",
+    "higher_is_better": true
+  },
+  "summary": "Compute y = W * x for a 4096x4096 Q4_0 quantized weight matrix (~9.44 MB) and Q8_0 activation vector, measuring 1T burst ceiling plus automatic multi-core scaling curve."
+}

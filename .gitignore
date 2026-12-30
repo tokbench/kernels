@@ -1,0 +1,8 @@
+.DS_Store
+*.o
+*.dylib
+*.so
+*.a
+/build/
+/target/
+*.tmp

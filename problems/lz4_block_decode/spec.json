@@ -1,0 +1,17 @@
+{
+  "id": "lz4_block_decode",
+  "version": "1.0",
+  "title": "Standard Raw LZ4 Block Decompression",
+  "domain": "Compression / OS / Storage",
+  "real_world_usage": "Linux kernel, ZFS, Chrome, ClickHouse, DuckDB, game asset streaming",
+  "bottleneck_target": "Scalar IPC, unaligned memory loads/stores, overlapping match copy, branch prediction",
+  "abi_function": "pb_lz4_block_decode",
+  "verification_mode": "bit_exact_guard_page",
+  "primary_metric": {
+    "key": "peak_gb_s",
+    "label": "Peak Decompress Throughput",
+    "unit": "GB/s",
+    "higher_is_better": true
+  },
+  "summary": "Decompress a standard raw LZ4 block representing a ~2 MB structured JSON/log payload (~3x compression) with strict input/output bounds checking and overlapping match semantics."
+}

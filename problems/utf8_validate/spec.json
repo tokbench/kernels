@@ -1,0 +1,17 @@
+{
+  "id": "utf8_validate",
+  "version": "1.0",
+  "title": "Strict RFC 3629 UTF-8 Validation",
+  "domain": "Web / Text / JSON",
+  "real_world_usage": "Browsers, JSON parsers (simdjson), Rust String::from_utf8, HTTP servers, databases",
+  "bottleneck_target": "Byte-level SIMD lookup tables (vqtbl1q/pshufb), ASCII fast-path, vector state machine",
+  "abi_function": "pb_utf8_validate",
+  "verification_mode": "bit_exact_guard_page",
+  "primary_metric": {
+    "key": "peak_gb_s",
+    "label": "Peak Throughput",
+    "unit": "GB/s",
+    "higher_is_better": true
+  },
+  "summary": "Validate a 2 MB realistic multilingual UTF-8 document (60% ASCII, 15% 2-byte Latin/Cyrillic, 20% 3-byte Korean Hangul, 5% 4-byte Emoji) rejecting overlongs, surrogates, and >U+10FFFF."
+}

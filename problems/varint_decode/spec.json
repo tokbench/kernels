@@ -1,0 +1,17 @@
+{
+  "id": "varint_decode",
+  "version": "1.0",
+  "title": "Unsigned LEB128 Varint Decode",
+  "domain": "Serialization / DB / WASM",
+  "real_world_usage": "Protobuf, WebAssembly, SQLite, RocksDB, Parquet, Git packfiles",
+  "bottleneck_target": "Branch predictor, bit manipulation, SIMD shuffle & ILP",
+  "abi_function": "pb_varint_decode",
+  "verification_mode": "bit_exact_guard_page",
+  "primary_metric": {
+    "key": "peak_mvals_s",
+    "label": "Peak Throughput",
+    "unit": "Mvals/s",
+    "higher_is_better": true
+  },
+  "summary": "Decode 500,000 realistic mixed-width (1..10 byte) unsigned LEB128 uint64 values with strict bounds and malformed-stream checking."
+}
