@@ -13,7 +13,7 @@
 
 ## Checklist
 - [ ] Kernel scaffolded with `tokbench new` (line 1 `// tokbench-meta:` intact)
-- [ ] Diff contains only kernel file(s) under `problems/<id>/kernels/{systems,safe}/`
+- [ ] Diff stays within kernel file(s) under `problems/<id>/kernels/{systems,safe}/` and variants added to an existing ablation topic under `problems/<id>/ablations/<topic>/variants/*.c`
 - [ ] `tokbench check-pr` passed (`"ok": true`, `"promoted": true`)
 - [ ] Exact `pr_result_block` from `tokbench check-pr` is pasted below
 
